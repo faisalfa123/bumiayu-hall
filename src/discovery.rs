@@ -95,11 +95,20 @@ pub fn gather_system_stats() -> SystemStats {
 }
 
 #[derive(Debug, Deserialize)]
+struct MastermindManifestResponse {
+    version: Option<String>,
+    apps: Vec<MastermindAppItem>,
+}
+
+#[derive(Debug, Deserialize)]
 struct MastermindAppItem {
     name: String,
     slug: Option<String>,
     port: u16,
     icon: Option<String>,
+    status: Option<String>,
+    running: Option<bool>,
+    healthy: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -112,7 +121,7 @@ pub struct SystemInfo {
     pub detected_web_servers: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DiscoveredApp {
     pub name: String,
     pub slug: String,
@@ -120,6 +129,17 @@ pub struct DiscoveredApp {
     pub target_url: String,
     pub icon: String,
     pub source: String,
+    pub status: String,
+    pub running: bool,
+    pub healthy: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MastermindSyncResult {
+    pub apps: Vec<DiscoveredApp>,
+    pub connection_status: String,
+    pub last_error: Option<String>,
+    pub mastermind_version: Option<String>,
 }
 
 pub fn gather_system_info(active_port: u16, version: &str) -> SystemInfo {
@@ -191,40 +211,193 @@ fn detect_web_servers() -> Vec<String> {
     found
 }
 
-pub async fn discover_all_apps(
-    client: &Client,
-    mastermind_api_url: &str,
-    active_port: u16,
-) -> Vec<DiscoveredApp> {
-    let mut apps = Vec::new();
+pub fn normalize_mastermind_base_url(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        "https://127.0.0.1:8443".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
 
-    if let Ok(resp) = client
-        .get(mastermind_api_url)
-        .timeout(Duration::from_millis(800))
+pub fn derive_target_host(base_url: &str) -> String {
+    if let Ok(parsed) = reqwest::Url::parse(&normalize_mastermind_base_url(base_url)) {
+        if let Some(host) = parsed.host_str() {
+            if host == "localhost" || host == "127.0.0.1" {
+                return "127.0.0.1".to_string();
+            }
+            return host.to_string();
+        }
+    }
+    "127.0.0.1".to_string()
+}
+
+pub fn build_mastermind_client(base_url: &str, insecure_tls: bool, timeout_secs: u64) -> Client {
+    let host = derive_target_host(base_url);
+    let is_local = host == "127.0.0.1" || host == "localhost";
+    Client::builder()
+        .danger_accept_invalid_certs(is_local || insecure_tls)
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .unwrap_or_else(|_| Client::new())
+}
+
+pub async fn fetch_mastermind_manifest(
+    base_url: &str,
+    token: &str,
+    insecure_tls: bool,
+) -> MastermindSyncResult {
+    let token = token.trim();
+    if token.is_empty() {
+        return MastermindSyncResult {
+            apps: Vec::new(),
+            connection_status: "token_missing".to_string(),
+            last_error: Some("Bridge token belum diatur".to_string()),
+            mastermind_version: None,
+        };
+    }
+
+    let base = normalize_mastermind_base_url(base_url);
+    let url = format!("{}/api/v1/integration/manifest", base);
+    let target_host = derive_target_host(&base);
+    let client = build_mastermind_client(&base, insecure_tls, 3);
+
+    match client
+        .get(&url)
+        .header("X-Bumiayu-Bridge-Token", token)
         .send()
         .await
     {
-        if let Ok(items) = resp.json::<Vec<MastermindAppItem>>().await {
-            for item in items {
-                let slug = item
-                    .slug
-                    .unwrap_or_else(|| item.name.to_lowercase().replace(' ', "-"));
-                apps.push(DiscoveredApp {
-                    name: item.name,
-                    slug,
-                    port: item.port,
-                    target_url: format!("http://127.0.0.1:{}", item.port),
-                    icon: item.icon.unwrap_or_else(|| "brain".to_string()),
-                    source: "Mastermind API".to_string(),
-                });
+        Ok(resp) => {
+            let status_code = resp.status();
+            if status_code == reqwest::StatusCode::UNAUTHORIZED
+                || status_code == reqwest::StatusCode::FORBIDDEN
+            {
+                return MastermindSyncResult {
+                    apps: Vec::new(),
+                    connection_status: "token_invalid".to_string(),
+                    last_error: Some("Bridge token ditolak oleh Mastermind (401/403)".to_string()),
+                    mastermind_version: None,
+                };
+            }
+            if !status_code.is_success() {
+                return MastermindSyncResult {
+                    apps: Vec::new(),
+                    connection_status: "unreachable".to_string(),
+                    last_error: Some(format!("Mastermind HTTP {}", status_code.as_u16())),
+                    mastermind_version: None,
+                };
+            }
+
+            match resp.json::<MastermindManifestResponse>().await {
+                Ok(manifest) => {
+                    let apps = manifest
+                        .apps
+                        .into_iter()
+                        .map(|item| {
+                            let slug = item
+                                .slug
+                                .unwrap_or_else(|| item.name.to_lowercase().replace(' ', "-"));
+                            let running = item.running.unwrap_or(false);
+                            let healthy = item.healthy.unwrap_or(false);
+                            let status = item.status.unwrap_or_else(|| {
+                                if running { "active".to_string() } else { "inactive".to_string() }
+                            });
+                            DiscoveredApp {
+                                name: item.name,
+                                slug,
+                                port: item.port,
+                                target_url: format!("http://{}:{}", target_host, item.port),
+                                icon: item.icon.unwrap_or_else(|| "globe".to_string()),
+                                source: "Mastermind v2".to_string(),
+                                status,
+                                running,
+                                healthy,
+                            }
+                        })
+                        .collect();
+
+                    MastermindSyncResult {
+                        apps,
+                        connection_status: "connected".to_string(),
+                        last_error: None,
+                        mastermind_version: manifest.version,
+                    }
+                }
+                Err(e) => MastermindSyncResult {
+                    apps: Vec::new(),
+                    connection_status: "unreachable".to_string(),
+                    last_error: Some(format!("Gagal parsing manifest Mastermind: {}", e)),
+                    mastermind_version: None,
+                },
             }
         }
+        Err(e) => MastermindSyncResult {
+            apps: Vec::new(),
+            connection_status: "unreachable".to_string(),
+            last_error: Some(format!("Mastermind tidak terjangkau: {}", e)),
+            mastermind_version: None,
+        },
+    }
+}
+
+pub async fn control_mastermind_service(
+    base_url: &str,
+    token: &str,
+    insecure_tls: bool,
+    slug: &str,
+    action: &str,
+) -> Result<String, String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err("Bridge token belum diatur".to_string());
+    }
+    if !matches!(action, "start" | "stop" | "restart") {
+        return Err("Aksi tidak valid (hanya start, stop, restart)".to_string());
     }
 
-    let local = discover_local_apps(active_port);
-    for l in local {
-        if !apps.iter().any(|a| a.port == l.port) {
-            apps.push(l);
+    let base = normalize_mastermind_base_url(base_url);
+    let url = format!("{}/api/v1/integration/control", base);
+    let client = build_mastermind_client(&base, insecure_tls, 10);
+
+    let resp = client
+        .post(&url)
+        .header("X-Bumiayu-Bridge-Token", token)
+        .json(&serde_json::json!({ "slug": slug, "action": action }))
+        .send()
+        .await
+        .map_err(|e| format!("Gagal menghubungi Mastermind: {}", e))?;
+
+    let status = resp.status();
+    let body_text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("Mastermind error ({}): {}", status.as_u16(), body_text));
+    }
+    Ok(body_text)
+}
+
+pub async fn discover_all_apps(
+    _client: &Client,
+    mastermind_api_url: &str,
+    mastermind_bridge_token: &str,
+    mastermind_insecure_tls: bool,
+    enable_local_port_scan: bool,
+    active_port: u16,
+) -> Vec<DiscoveredApp> {
+    let sync = fetch_mastermind_manifest(
+        mastermind_api_url,
+        mastermind_bridge_token,
+        mastermind_insecure_tls,
+    )
+    .await;
+    let mut apps = sync.apps;
+
+    if enable_local_port_scan {
+        let local = discover_local_apps(active_port);
+        for l in local {
+            if !apps.iter().any(|a| a.port == l.port) {
+                apps.push(l);
+            }
         }
     }
     apps
@@ -258,6 +431,9 @@ pub fn discover_local_apps(active_port: u16) -> Vec<DiscoveredApp> {
                     target_url: format!("http://127.0.0.1:{}", port),
                     icon: icon.to_string(),
                     source: "Local Port Scan".to_string(),
+                    status: "active".to_string(),
+                    running: true,
+                    healthy: true,
                 });
             }
         }

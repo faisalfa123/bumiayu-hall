@@ -8,9 +8,9 @@ const STEPS = [
       'Semua aplikasi server Anda disatukan dalam satu portal cepat. Ketuk kartu aplikasi untuk membukanya secara instan tanpa keluar dari PWA.',
   },
   {
-    title: 'Sinkronisasi Otomatis Mastermind',
+    title: 'Hubungkan Bridge Token Mastermind',
     description:
-      'Aplikasi yang aktif di server Anda akan terdeteksi otomatis di latar belakang dan langsung muncul di dashboard.',
+      'Salin X-Bumiayu-Bridge-Token dari hasil sudo mastermind setup ke menu Pengaturan agar aplikasi, status real-time, dan kontrol service tersinkronisasi otomatis.',
   },
   {
     title: 'Performa & Pengaturan',

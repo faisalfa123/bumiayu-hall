@@ -6,13 +6,17 @@ mod proxy;
 use axum::{
     extract::State,
     http::{header, StatusCode, Uri},
-    response::{IntoResponse, Json},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Json,
+    },
     routing::{any, get, post},
     Router,
 };
 use reqwest::Client;
 use rust_embed::RustEmbed;
 use serde::Deserialize;
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpListener;
@@ -21,7 +25,10 @@ use tower_http::cors::CorsLayer;
 
 use auth::{generate_token, load_or_create_secrets, verify_password};
 use config::{load_or_create_config, save_config, AppConfig};
-use discovery::{discover_all_apps, gather_system_info, gather_system_stats};
+use discovery::{
+    control_mastermind_service, discover_all_apps, fetch_mastermind_manifest, gather_system_info,
+    gather_system_stats,
+};
 use proxy::{proxy_handler, proxy_root_handler, AppState, CachedTelemetry};
 
 #[derive(RustEmbed)]
@@ -75,57 +82,18 @@ async fn main() {
         http_client,
     };
 
-    // Background Mastermind Auto-Sync & Telemetry Cache (every 30s)
+    // Background Mastermind v2 Auto-Sync & Telemetry Cache (every 10s)
     let sync_state = state.clone();
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
         loop {
             interval.tick().await;
             let stats = gather_system_stats();
             let info = gather_system_info(sync_state.active_port, &sync_state.version);
-            let api_url = {
-                let cfg = sync_state.config.read().await;
-                cfg.mastermind_api_url.clone()
-            };
-            let discovered = discover_all_apps(&sync_state.http_client, &api_url, sync_state.active_port).await;
-            let mut health_map = std::collections::HashMap::new();
-            {
-                let mut cfg = sync_state.config.write().await;
-                let mut changed = false;
-                for app in discovered {
-                    let exists = cfg.tiles.iter().any(|t| t.slug == app.slug || t.target_url == app.target_url);
-                    if !exists {
-                        cfg.tiles.push(config::TileItem {
-                            id: format!("{}-auto", app.slug),
-                            name: app.name,
-                            slug: app.slug,
-                            target_url: app.target_url,
-                            icon: app.icon,
-                            color: "#0078D7".to_string(),
-                            size: config::TileSize::Medium,
-                            category: app.source,
-                        });
-                        changed = true;
-                    }
-                }
-                for tile in cfg.tiles.iter() {
-                    let ok = sync_state
-                        .http_client
-                        .head(&tile.target_url)
-                        .timeout(std::time::Duration::from_millis(400))
-                        .send()
-                        .await
-                        .is_ok();
-                    health_map.insert(tile.slug.clone(), ok);
-                }
-                if changed {
-                    let _ = save_config(&sync_state.config_path, &cfg);
-                }
-            }
+            sync_mastermind_once(&sync_state).await;
             let mut cache = sync_state.cache.write().await;
             cache.stats = Some(stats);
             cache.info = Some(info);
-            cache.tile_health = health_map;
         }
     });
 
@@ -137,6 +105,8 @@ async fn main() {
         .route("/api/v1/mobile/dashboard", get(mobile_dashboard_handler))
         .route("/api/v1/mobile/performance", get(mobile_performance_handler))
         .route("/api/v1/mobile/action", post(mobile_action_handler))
+        .route("/api/v1/events", get(events_sse_handler))
+        .route("/api/v1/mastermind/test", post(mastermind_test_handler))
         .route("/api/discover", get(discover_handler))
         .route("/api/device/register", post(register_device_handler))
         .route("/api/auth/admin", post(admin_login_handler))
@@ -167,6 +137,8 @@ async fn system_info_handler(State(state): State<AppState>) -> impl IntoResponse
     Json(gather_system_info(state.active_port, &state.version))
 }
 
+// TODO(mastermind-telemetry): Saat Mastermind v2 menyediakan endpoint telemetri sistem,
+// migrasikan pembacaan CPU/RAM/suhu ke Mastermind API agar Bumiayu Hall tidak membaca host langsung.
 async fn system_stats_handler() -> impl IntoResponse {
     Json(gather_system_stats())
 }
@@ -184,7 +156,22 @@ async fn mobile_dashboard_handler(State(state): State<AppState>) -> impl IntoRes
         .tiles
         .iter()
         .map(|t| {
-            let live = cache.tile_health.get(&t.slug).copied().unwrap_or(true);
+            let mm_app = cache.mastermind_apps.get(&t.slug);
+            let (running, healthy, status_str) = if let Some(app) = mm_app {
+                let s = if app.running && app.healthy {
+                    "Live"
+                } else if app.running {
+                    "Unhealthy"
+                } else {
+                    "Stopped"
+                };
+                (app.running, app.healthy, s)
+            } else if t.category == "Mastermind v2" || t.category == "Mastermind API" {
+                (false, false, "Offline")
+            } else {
+                let live = cache.tile_health.get(&t.slug).copied().unwrap_or(true);
+                (live, live, if live { "Live" } else { "Down" })
+            };
             serde_json::json!({
                 "id": t.id,
                 "name": t.name,
@@ -194,12 +181,20 @@ async fn mobile_dashboard_handler(State(state): State<AppState>) -> impl IntoRes
                 "color": t.color,
                 "size": t.size,
                 "category": t.category,
-                "status": if live { "Live" } else { "Down" }
+                "status": status_str,
+                "running": running,
+                "healthy": healthy,
+                "mastermind_managed": mm_app.is_some()
             })
         })
         .collect();
 
     Json(serde_json::json!({
+        "mastermind": {
+            "status": if cache.mastermind_status.is_empty() { "token_missing" } else { &cache.mastermind_status },
+            "last_error": cache.mastermind_last_error,
+            "stale": cache.mastermind_stale,
+        },
         "system_capsule": {
             "cpu_percent": stats.cpu_percent,
             "cpu_temp_c": stats.cpu_temp_c,
@@ -323,6 +318,111 @@ async fn root_verify_handler(
     }
 }
 
+async fn sync_mastermind_once(state: &AppState) {
+    let (api_url, token, insecure_tls) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.mastermind_api_url.clone(),
+            cfg.mastermind_bridge_token.clone(),
+            cfg.mastermind_insecure_tls,
+        )
+    };
+
+    let sync = fetch_mastermind_manifest(&api_url, &token, insecure_tls).await;
+    if sync.connection_status == "connected" {
+        let mut mm_map = std::collections::HashMap::new();
+        {
+            let mut cfg = state.config.write().await;
+            let mut changed = false;
+            for app in &sync.apps {
+                mm_map.insert(app.slug.clone(), app.clone());
+                let exists = cfg
+                    .tiles
+                    .iter()
+                    .any(|t| t.slug == app.slug || t.target_url == app.target_url);
+                if !exists {
+                    cfg.tiles.push(config::TileItem {
+                        id: format!("{}-auto", app.slug),
+                        name: app.name.clone(),
+                        slug: app.slug.clone(),
+                        target_url: app.target_url.clone(),
+                        icon: app.icon.clone(),
+                        color: "#0078D7".to_string(),
+                        size: config::TileSize::Medium,
+                        category: app.source.clone(),
+                    });
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = save_config(&state.config_path, &cfg);
+            }
+        }
+        let mut cache = state.cache.write().await;
+        cache.mastermind_apps = mm_map;
+        cache.mastermind_status = sync.connection_status;
+        cache.mastermind_last_error = None;
+        cache.mastermind_stale = false;
+    } else {
+        if let Some(ref err) = sync.last_error {
+            tracing::warn!("Mastermind sync warning ({}): {}", sync.connection_status, err);
+        }
+        let mut cache = state.cache.write().await;
+        cache.mastermind_status = sync.connection_status;
+        cache.mastermind_last_error = sync.last_error;
+        cache.mastermind_stale = !cache.mastermind_apps.is_empty();
+    }
+}
+
+async fn events_sse_handler(
+    State(state): State<AppState>,
+) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
+    let stream = futures_util::stream::unfold(state, |state| async move {
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        let payload = {
+            let cache = state.cache.read().await;
+            serde_json::json!({
+                "status": if cache.mastermind_status.is_empty() { "token_missing" } else { &cache.mastermind_status },
+                "last_error": cache.mastermind_last_error,
+                "stale": cache.mastermind_stale,
+                "apps": cache.mastermind_apps,
+            })
+        };
+        let ev = Ok(Event::default().event("status").data(payload.to_string()));
+        Some((ev, state))
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+#[derive(Deserialize)]
+struct MastermindTestPayload {
+    admin_token: String,
+    mastermind_api_url: Option<String>,
+    mastermind_bridge_token: Option<String>,
+    mastermind_insecure_tls: Option<bool>,
+}
+
+async fn mastermind_test_handler(
+    State(state): State<AppState>,
+    Json(payload): Json<MastermindTestPayload>,
+) -> impl IntoResponse {
+    let sec = state.secrets.read().await;
+    if payload.admin_token != sec.admin_session_token {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    drop(sec);
+
+    let cfg = state.config.read().await.clone();
+    let url = payload.mastermind_api_url.unwrap_or(cfg.mastermind_api_url);
+    let token = match payload.mastermind_bridge_token {
+        Some(t) if t != "***" => t,
+        _ => cfg.mastermind_bridge_token,
+    };
+    let insecure = payload.mastermind_insecure_tls.unwrap_or(cfg.mastermind_insecure_tls);
+    let res = fetch_mastermind_manifest(&url, &token, insecure).await;
+    Json(res).into_response()
+}
+
 async fn service_toggle_handler(
     State(state): State<AppState>,
     Json(payload): Json<ServiceTogglePayload>,
@@ -331,13 +431,35 @@ async fn service_toggle_handler(
     if payload.admin_token != sec.admin_session_token {
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
+    drop(sec);
+
     let action = if payload.enable { "start" } else { "stop" };
-    let status = std::process::Command::new("systemctl")
-        .args([action, &payload.slug])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    Json(serde_json::json!({ "ok": true, "slug": payload.slug, "enabled": payload.enable, "systemd_applied": status })).into_response()
+    let (api_url, token, insecure_tls) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.mastermind_api_url.clone(),
+            cfg.mastermind_bridge_token.clone(),
+            cfg.mastermind_insecure_tls,
+        )
+    };
+
+    match control_mastermind_service(&api_url, &token, insecure_tls, &payload.slug, action).await {
+        Ok(msg) => {
+            sync_mastermind_once(&state).await;
+            Json(serde_json::json!({
+                "ok": true,
+                "slug": payload.slug,
+                "enabled": payload.enable,
+                "message": msg
+            }))
+            .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
 }
 
 async fn server_action_handler(
@@ -352,27 +474,46 @@ async fn server_action_handler(
 }
 
 async fn discover_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let api_url = {
-        let cfg = state.config.read().await;
-        cfg.mastermind_api_url.clone()
-    };
-    Json(discover_all_apps(&state.http_client, &api_url, state.active_port).await)
+    let cfg = state.config.read().await.clone();
+    Json(
+        discover_all_apps(
+            &state.http_client,
+            &cfg.mastermind_api_url,
+            &cfg.mastermind_bridge_token,
+            cfg.mastermind_insecure_tls,
+            cfg.enable_local_port_scan,
+            state.active_port,
+        )
+        .await,
+    )
 }
 
 async fn get_config_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let cfg = state.config.read().await.clone();
+    let mut cfg = state.config.read().await.clone();
+    if !cfg.mastermind_bridge_token.is_empty() {
+        cfg.mastermind_bridge_token = "***".to_string();
+    }
     Json(cfg)
 }
 
 async fn update_config_handler(
     State(state): State<AppState>,
-    Json(new_cfg): Json<AppConfig>,
+    Json(mut new_cfg): Json<AppConfig>,
 ) -> impl IntoResponse {
+    {
+        let existing = state.config.read().await;
+        if new_cfg.mastermind_bridge_token == "***" {
+            new_cfg.mastermind_bridge_token = existing.mastermind_bridge_token.clone();
+        }
+    }
     if let Err(e) = save_config(&state.config_path, &new_cfg) {
         return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
     }
-    let mut cfg = state.config.write().await;
-    *cfg = new_cfg;
+    {
+        let mut cfg = state.config.write().await;
+        *cfg = new_cfg;
+    }
+    sync_mastermind_once(&state).await;
     StatusCode::OK.into_response()
 }
 

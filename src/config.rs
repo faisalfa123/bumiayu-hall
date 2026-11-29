@@ -8,11 +8,17 @@ pub struct AppConfig {
     pub accent_color: String,
     #[serde(default = "default_mastermind_api")]
     pub mastermind_api_url: String,
+    #[serde(default)]
+    pub mastermind_bridge_token: String,
+    #[serde(default)]
+    pub mastermind_insecure_tls: bool,
+    #[serde(default)]
+    pub enable_local_port_scan: bool,
     pub tiles: Vec<TileItem>,
 }
 
 fn default_mastermind_api() -> String {
-    "http://127.0.0.1:3000/api/apps".to_string()
+    "https://127.0.0.1:8443".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +47,9 @@ impl Default for AppConfig {
             title: "Bumiayu Hall".to_string(),
             accent_color: "#0078D7".to_string(),
             mastermind_api_url: default_mastermind_api(),
+            mastermind_bridge_token: String::new(),
+            mastermind_insecure_tls: false,
+            enable_local_port_scan: false,
             tiles: vec![],
         }
     }
@@ -49,7 +58,11 @@ impl Default for AppConfig {
 pub fn load_or_create_config(path: &str) -> AppConfig {
     if Path::new(path).exists() {
         if let Ok(content) = fs::read_to_string(path) {
-            if let Ok(cfg) = serde_yaml::from_str::<AppConfig>(&content) {
+            if let Ok(mut cfg) = serde_yaml::from_str::<AppConfig>(&content) {
+                if cfg.mastermind_api_url.trim() == "http://127.0.0.1:3000/api/apps" {
+                    cfg.mastermind_api_url = default_mastermind_api();
+                    let _ = save_config(path, &cfg);
+                }
                 return cfg;
             }
         }
@@ -76,6 +89,7 @@ mod tests {
         let yaml = serde_yaml::to_string(&cfg).expect("serialize");
         let parsed: AppConfig = serde_yaml::from_str(&yaml).expect("deserialize");
         assert_eq!(parsed.title, "Bumiayu Hall");
-        assert!(!parsed.tiles.is_empty());
+        assert_eq!(parsed.mastermind_api_url, "https://127.0.0.1:8443");
+        assert!(parsed.tiles.is_empty());
     }
 }

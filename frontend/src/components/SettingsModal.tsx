@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Plus, RefreshCw, Save, Trash2, X } from 'lucide-react';
-import { AppConfig, DiscoveredApp, SystemInfo, TileItem, TileSize } from '../types';
+import { ExternalLink, Eye, EyeOff, Plus, RefreshCw, Save, Trash2, Wifi, X } from 'lucide-react';
+import { AppConfig, DiscoveredApp, MastermindConnectionStatus, SystemInfo, TileItem, TileSize } from '../types';
 
 interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
   config: AppConfig;
   systemInfo: SystemInfo | null;
+  mastermindStatus?: MastermindConnectionStatus | null;
+  adminToken?: string;
   onSaveConfig: (cfg: AppConfig) => Promise<void>;
   onReplayGuide: () => void;
   onSwitchToUserMode?: () => void;
@@ -14,7 +16,7 @@ interface SettingsModalProps {
 }
 
 const PRESETS: Omit<TileItem, 'id'>[] = [
-  { name: 'Mastermind', slug: 'mastermind', target_url: 'http://127.0.0.1:3000', icon: 'brain', color: '#0078D7', size: 'wide', category: 'Core' },
+  { name: 'Mastermind', slug: 'mastermind', target_url: 'https://127.0.0.1:8443', icon: 'brain', color: '#0078D7', size: 'wide', category: 'Core' },
   { name: 'Portainer', slug: 'portainer', target_url: 'http://127.0.0.1:9000', icon: 'box', color: '#107C10', size: 'medium', category: 'System' },
   { name: 'AdGuard Home', slug: 'adguard', target_url: 'http://127.0.0.1:3001', icon: 'shield', color: '#68217A', size: 'small', category: 'Network' },
   { name: 'Jellyfin', slug: 'jellyfin', target_url: 'http://127.0.0.1:8096', icon: 'film', color: '#D83B01', size: 'small', category: 'Media' },
@@ -26,12 +28,14 @@ export function SettingsModal({
   onClose,
   config,
   systemInfo,
+  mastermindStatus,
+  adminToken,
   onSaveConfig,
   onReplayGuide,
   onSwitchToUserMode,
   onSelectTheme,
 }: SettingsModalProps) {
-  const [tab, setTab] = useState<'presets' | 'yaml' | 'system'>('presets');
+  const [tab, setTab] = useState<'presets' | 'mastermind' | 'yaml' | 'system'>('presets');
   const [yamlText, setYamlText] = useState('');
   const [discovered, setDiscovered] = useState<DiscoveredApp[]>([]);
   const [scanning, setScanning] = useState(false);
@@ -39,6 +43,14 @@ export function SettingsModal({
   const [pwdRole, setPwdRole] = useState<'admin' | 'root'>('admin');
   const [curPwd, setCurPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
+
+  const [mmUrl, setMmUrl] = useState(config.mastermind_api_url || 'https://127.0.0.1:8443');
+  const [mmToken, setMmToken] = useState(config.mastermind_bridge_token || '');
+  const [showToken, setShowToken] = useState(false);
+  const [mmInsecure, setMmInsecure] = useState(Boolean(config.mastermind_insecure_tls));
+  const [mmLocalScan, setMmLocalScan] = useState(Boolean(config.enable_local_port_scan));
+  const [testingMm, setTestingMm] = useState(false);
+  const [mmTestResult, setMmTestResult] = useState<string>('');
 
   const handleChangePassword = async () => {
     const res = await fetch('/api/auth/change-password', {
@@ -135,7 +147,13 @@ export function SettingsModal({
             onClick={() => setTab('presets')}
             className={`flex-1 py-3 ${tab === 'presets' ? 'border-b-2 border-sky-500 text-sky-400' : 'text-white/60'}`}
           >
-            Klik-Klik Preset & Scan
+            Preset & Scan
+          </button>
+          <button
+            onClick={() => setTab('mastermind')}
+            className={`flex-1 py-3 ${tab === 'mastermind' ? 'border-b-2 border-sky-500 text-sky-400' : 'text-white/60'}`}
+          >
+            Mastermind v2
           </button>
           <button
             onClick={() => setTab('yaml')}
@@ -147,13 +165,161 @@ export function SettingsModal({
             onClick={() => setTab('system')}
             className={`flex-1 py-3 ${tab === 'system' ? 'border-b-2 border-sky-500 text-sky-400' : 'text-white/60'}`}
           >
-            Sistem, Tailscale & Mastermind
+            Sistem & Keamanan
           </button>
         </div>
 
         {statusMsg && (
           <div className="bg-sky-600/20 border-b border-sky-500/30 px-5 py-2 text-xs text-sky-300">
             {statusMsg}
+          </div>
+        )}
+
+        {tab === 'mastermind' && (
+          <div className="p-5 space-y-4 overflow-y-auto max-h-[65vh]">
+            <div className="flex items-center justify-between bg-white/5 border border-white/10 p-3">
+              <div>
+                <div className="text-xs text-white/60">Status Koneksi Mastermind</div>
+                <div className="text-sm font-semibold mt-0.5">
+                  {mastermindStatus?.status === 'connected' && <span className="text-emerald-400">Terhubung</span>}
+                  {mastermindStatus?.status === 'token_missing' && <span className="text-amber-400">Token belum diatur</span>}
+                  {mastermindStatus?.status === 'token_invalid' && <span className="text-rose-400">Token ditolak (401)</span>}
+                  {mastermindStatus?.status === 'unreachable' && <span className="text-rose-400">Tidak terjangkau</span>}
+                  {!mastermindStatus?.status && <span className="text-white/50">Memeriksa...</span>}
+                </div>
+                {mastermindStatus?.last_error && (
+                  <div className="text-xs text-rose-300 mt-1">{mastermindStatus.last_error}</div>
+                )}
+              </div>
+              <a
+                href={mmUrl || 'https://127.0.0.1:8443'}
+                target="_blank"
+                rel="noreferrer"
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-white/10 hover:bg-white/20 text-xs font-medium"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Buka Mastermind UI
+              </a>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs text-white/70 mb-1">Base URL Mastermind v2</label>
+                <input
+                  type="text"
+                  value={mmUrl}
+                  onChange={(e) => setMmUrl(e.target.value)}
+                  placeholder="https://127.0.0.1:8443"
+                  className="w-full bg-black/40 border border-white/15 px-3 py-2 text-sm text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs text-white/70 mb-1">Bridge Token (X-Bumiayu-Bridge-Token)</label>
+                <div className="flex gap-2">
+                  <input
+                    type={showToken ? 'text' : 'password'}
+                    value={mmToken}
+                    onChange={(e) => setMmToken(e.target.value)}
+                    placeholder="Tempel token dari sudo mastermind setup"
+                    className="flex-1 bg-black/40 border border-white/15 px-3 py-2 text-sm text-white font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowToken(!showToken)}
+                    className="px-3 bg-white/10 hover:bg-white/20 text-white/80"
+                    title={showToken ? 'Sembunyikan token' : 'Lihat token'}
+                  >
+                    {showToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-white/80 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mmInsecure}
+                  onChange={(e) => setMmInsecure(e.target.checked)}
+                />
+                Terima sertifikat HTTPS self-signed untuk host remote (Tailscale/LAN)
+              </label>
+
+              <label className="flex items-center gap-2 text-xs text-white/80 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mmLocalScan}
+                  onChange={(e) => setMmLocalScan(e.target.checked)}
+                />
+                Aktifkan pemindaian port lokal (default mati demi keamanan)
+              </label>
+            </div>
+
+            {mmTestResult && (
+              <div className="bg-black/40 border border-white/15 p-3 text-xs text-white/80">
+                {mmTestResult}
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-2 pt-2">
+              <button
+                type="button"
+                disabled={testingMm}
+                onClick={async () => {
+                  setTestingMm(true);
+                  setMmTestResult('');
+                  try {
+                    const tok = adminToken || localStorage.getItem('bumiayu_admin_token') || '';
+                    const res = await fetch('/api/v1/mastermind/test', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        admin_token: tok,
+                        mastermind_api_url: mmUrl,
+                        mastermind_bridge_token: mmToken,
+                        mastermind_insecure_tls: mmInsecure,
+                      }),
+                    });
+                    if (!res.ok) {
+                      setMmTestResult(`Gagal uji koneksi (${res.status}): ${await res.text()}`);
+                    } else {
+                      const data = await res.json();
+                      if (data.connection_status === 'connected') {
+                        setMmTestResult(`Berhasil terhubung! Ditemukan ${data.apps?.length ?? 0} aplikasi.`);
+                      } else {
+                        setMmTestResult(`Status: ${data.connection_status} — ${data.last_error || ''}`);
+                      }
+                    }
+                  } catch (e) {
+                    setMmTestResult(`Error: ${String(e)}`);
+                  } finally {
+                    setTestingMm(false);
+                  }
+                }}
+                className="flex items-center gap-1.5 px-4 py-2 bg-white/10 hover:bg-white/20 text-xs font-medium"
+              >
+                <Wifi className="w-3.5 h-3.5" />
+                {testingMm ? 'Menguji...' : 'Uji Koneksi'}
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  await onSaveConfig({
+                    ...config,
+                    mastermind_api_url: mmUrl,
+                    mastermind_bridge_token: mmToken,
+                    mastermind_insecure_tls: mmInsecure,
+                    enable_local_port_scan: mmLocalScan,
+                  });
+                  setStatusMsg('Konfigurasi Mastermind disimpan!');
+                  setTimeout(() => setStatusMsg(''), 3000);
+                }}
+                className="flex items-center gap-1.5 px-4 py-2 bg-sky-600 hover:bg-sky-500 text-xs font-medium"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Simpan Konfigurasi
+              </button>
+            </div>
           </div>
         )}
 

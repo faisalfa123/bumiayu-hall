@@ -53,6 +53,9 @@ export default function App() {
   const [adminPassInput, setAdminPassInput] = useState('');
   const [authError, setAuthError] = useState('');
 
+  const [mastermindStatus, setMastermindStatus] = useState<{ status: string; last_error?: string | null; stale?: boolean } | null>(null);
+  const [liveApps, setLiveApps] = useState<Record<string, { running?: boolean; healthy?: boolean; status?: string }>>({});
+
   const isAdmin = Boolean(adminToken);
 
   const loadData = () => {
@@ -85,7 +88,26 @@ export default function App() {
         .then(setConfig)
         .catch(() => {});
     }, 10000);
-    return () => clearInterval(timer);
+    const es = new EventSource('/api/v1/events');
+    es.addEventListener('status', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data);
+        setMastermindStatus({
+          status: data.status,
+          last_error: data.last_error,
+          stale: data.stale,
+        });
+        if (data.apps) {
+          setLiveApps(data.apps);
+        }
+      } catch {
+        // ignore parse error
+      }
+    });
+    return () => {
+      clearInterval(timer);
+      es.close();
+    };
   }, []);
 
   const handleSaveConfig = async (newCfg: AppConfig) => {
@@ -594,6 +616,8 @@ export default function App() {
           onClose={() => setSettingsOpen(false)}
           config={config}
           systemInfo={systemInfo}
+          mastermindStatus={mastermindStatus}
+          adminToken={adminToken || undefined}
           onSaveConfig={handleSaveConfig}
           onReplayGuide={() => setGuideOpen(true)}
           onSwitchToUserMode={switchToUserMode}
