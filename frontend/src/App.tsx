@@ -39,6 +39,7 @@ export default function App() {
   const [serviceStates, setServiceStates] = useState<Record<string, boolean>>({});
   const [guideOpen, setGuideOpen] = useState(false);
   const [query, setQuery] = useState('');
+  const [iconCacheBust, setIconCacheBust] = useState<number>(0);
 
   // Inline root confirmation inside Performa tab
   const [perfAction, setPerfAction] = useState<string | null>(null);
@@ -99,6 +100,7 @@ export default function App() {
     if (res.ok) {
       const updated = await res.json();
       setConfig(updated);
+      setIconCacheBust(Date.now());
       loadData();
     }
   };
@@ -172,12 +174,11 @@ export default function App() {
       {/* Balanced Top Bar */}
       <header id="topbar-area" className="flex items-center justify-between gap-3 pb-4">
         <div className="flex items-center gap-3 min-w-0">
-          <div
-            className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
-            style={{ backgroundColor: `${accentHex}20`, color: accentHex }}
-          >
-            <LayoutGrid className="w-5 h-5" />
-          </div>
+          <img
+            src="/favicon.svg"
+            alt="Bumiayu Hall"
+            className="w-9 h-9 rounded-xl shrink-0 shadow-sm"
+          />
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h1 className="text-sm font-bold tracking-tight truncate">
@@ -314,6 +315,7 @@ export default function App() {
                     isEnabled={serviceStates[tile.slug] ?? tile.status !== 'Down'}
                     cardClass={cardClass}
                     accentHex={accentHex}
+                    iconCacheBust={iconCacheBust}
                     onToggleService={(slug, next) => {
                       setServiceStates((prev) => ({ ...prev, [slug]: next }));
                       toggleService(slug, next);
@@ -466,6 +468,9 @@ export default function App() {
           userName={userName}
           avatarUrl={avatarUrl}
           themePreset={themePreset}
+          iconCacheBust={iconCacheBust}
+          accentHex={accentHex}
+          onIconsRefreshed={() => setIconCacheBust(Date.now())}
           onChangeUserName={(name) => {
             setUserName(name);
             localStorage.setItem('bumiayu_user_name', name);

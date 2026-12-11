@@ -29,6 +29,7 @@ pub struct AppState {
     pub config: Arc<RwLock<AppConfig>>,
     pub secrets: Arc<RwLock<SecretsConfig>>,
     pub cache: Arc<RwLock<CachedTelemetry>>,
+    pub icon_store: Arc<crate::icons::IconStore>,
     pub config_path: String,
     pub active_port: u16,
     pub version: String,

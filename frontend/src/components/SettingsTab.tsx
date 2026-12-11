@@ -14,6 +14,7 @@ import {
   Unlock,
 } from 'lucide-react';
 import { AppConfig, MastermindConnectionStatus, SystemInfo, TileItem } from '../types';
+import { AppLogo } from './AppLogo';
 
 interface SettingsTabProps {
   config: AppConfig;
@@ -25,6 +26,9 @@ interface SettingsTabProps {
   userName: string;
   avatarUrl: string;
   themePreset: string;
+  iconCacheBust?: number;
+  accentHex?: string;
+  onIconsRefreshed?: () => void;
   onChangeUserName: (name: string) => void;
   onChangeAvatarUrl: (url: string) => void;
   onSelectTheme: (preset: string) => void;
@@ -53,6 +57,9 @@ export function SettingsTab({
   userName,
   avatarUrl,
   themePreset,
+  iconCacheBust,
+  accentHex,
+  onIconsRefreshed,
   onChangeUserName,
   onChangeAvatarUrl,
   onSelectTheme,
@@ -67,6 +74,7 @@ export function SettingsTab({
   const [loginError, setLoginError] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [syncing, setSyncing] = useState(false);
+  const [refreshingIcons, setRefreshingIcons] = useState(false);
 
   // Mastermind v2 Bridge Settings
   const [mmUrl, setMmUrl] = useState(config.mastermind_api_url || 'https://127.0.0.1:8443');
@@ -158,6 +166,29 @@ export function SettingsTab({
       flash('Daftar aplikasi disinkronkan dengan server.');
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handleRefreshIcons = async () => {
+    setRefreshingIcons(true);
+    try {
+      const tok = adminToken || localStorage.getItem('bumiayu_admin_token') || '';
+      const res = await fetch('/api/apps/icons/refresh', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ admin_token: tok }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        flash(`Ikon aplikasi dimuat ulang (${data.refreshed}/${data.total}).`);
+        onIconsRefreshed?.();
+      } else {
+        flash(`Gagal memuat ulang ikon (${res.status}): ${await res.text()}`);
+      }
+    } catch (e) {
+      flash(`Error memuat ulang ikon: ${String(e)}`);
+    } finally {
+      setRefreshingIcons(false);
     }
   };
 
@@ -548,21 +579,32 @@ export function SettingsTab({
 
             {/* Sinkronisasi Server Nyata */}
             <div className="p-3 rounded-xl bg-black/20 border border-white/10 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
+              <div className="space-y-2">
                 <div>
                   <div className="text-xs font-semibold">Sinkronisasi Aplikasi Server</div>
                   <div className="text-[11px] opacity-55">
                     Ambil layanan nyata dari Mastermind & port lokal aktif, serta bersihkan aplikasi lama yang mati.
                   </div>
                 </div>
-                <button
-                  onClick={handleSync}
-                  disabled={syncing}
-                  className="px-3 py-2 rounded-xl bg-sky-600 text-white text-xs font-semibold shrink-0 flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                  <span>{syncing ? 'Menyinkronkan...' : 'Sinkronkan'}</span>
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    onClick={handleSync}
+                    disabled={syncing}
+                    className="px-3 py-2 rounded-xl bg-sky-600 text-white text-xs font-semibold shrink-0 flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                    <span>{syncing ? 'Menyinkronkan...' : 'Sinkronkan'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleRefreshIcons}
+                    disabled={refreshingIcons}
+                    className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold shrink-0 flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${refreshingIcons ? 'animate-spin' : ''}`} />
+                    <span>{refreshingIcons ? 'Memuat...' : 'Muat Ulang Ikon'}</span>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -613,12 +655,20 @@ export function SettingsTab({
                 config.tiles.map((t) => (
                   <div
                     key={t.id}
-                    className="flex items-center justify-between px-3 py-2 rounded-xl bg-black/20 border border-white/10"
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/20 border border-white/10"
                   >
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold truncate">{t.name}</div>
-                      <div className="text-[10px] opacity-55 font-mono truncate">
-                        /p/{t.slug}/ → {t.target_url}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <AppLogo
+                        tile={t}
+                        cacheBust={iconCacheBust}
+                        variant="compact"
+                        accentHex={accentHex}
+                      />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold truncate">{t.name}</div>
+                        <div className="text-[10px] opacity-55 font-mono truncate">
+                          /p/{t.slug}/ → {t.target_url}
+                        </div>
                       </div>
                     </div>
                     <button

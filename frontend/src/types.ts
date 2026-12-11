@@ -6,6 +6,7 @@ export interface TileItem {
   slug: string;
   target_url: string;
   icon: string;
+  icon_url?: string | null;
   color: string;
   size: TileSize;
   category: string;

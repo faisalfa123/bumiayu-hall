@@ -28,6 +28,8 @@ pub struct TileItem {
     pub slug: String,
     pub target_url: String,
     pub icon: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<String>,
     pub color: String,
     pub size: TileSize,
     pub category: String,

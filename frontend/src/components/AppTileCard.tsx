@@ -1,7 +1,7 @@
 import { memo, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { DashboardTile } from '../types';
-import { AppIcon } from './IconPicker';
+import { AppLogo } from './AppLogo';
 
 interface AppTileCardProps {
   tile: DashboardTile;
@@ -9,6 +9,7 @@ interface AppTileCardProps {
   isEnabled: boolean;
   cardClass: string;
   accentHex: string;
+  iconCacheBust?: number;
   onToggleService: (slug: string, next: boolean) => void;
 }
 
@@ -18,6 +19,7 @@ export const AppTileCard = memo(function AppTileCard({
   isEnabled,
   cardClass,
   accentHex,
+  iconCacheBust,
   onToggleService,
 }: AppTileCardProps) {
   const [launching, setLaunching] = useState(false);
@@ -43,19 +45,19 @@ export const AppTileCard = memo(function AppTileCard({
       className={`relative w-full min-h-[124px] rounded-2xl border p-4 flex flex-col justify-between cursor-pointer select-none active:scale-[0.97] active:opacity-85 transition-all duration-150 ${cardClass}`}
     >
       <div className="flex items-start justify-between gap-2">
-        <div
-          className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
-          style={{
-            backgroundColor: `${accentHex}22`,
-            color: accentHex,
-          }}
-        >
-          {launching ? (
+        {launching ? (
+          <div
+            className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0"
+            style={{
+              backgroundColor: `${accentHex}22`,
+              color: accentHex,
+            }}
+          >
             <Loader2 className="w-5 h-5 animate-spin" />
-          ) : (
-            <AppIcon name={tile.icon} className="w-5 h-5" />
-          )}
-        </div>
+          </div>
+        ) : (
+          <AppLogo tile={tile} cacheBust={iconCacheBust} variant="tile" accentHex={accentHex} />
+        )}
 
         {isAdmin ? (
           <button

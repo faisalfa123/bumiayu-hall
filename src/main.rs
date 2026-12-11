@@ -1,10 +1,11 @@
 mod auth;
 mod config;
 mod discovery;
+mod icons;
 mod proxy;
 
 use axum::{
-    extract::State,
+    extract::{Path, State},
     http::{header, StatusCode, Uri},
     response::{
         sse::{Event, KeepAlive, Sse},
@@ -80,6 +81,7 @@ async fn main() {
         config: Arc::new(RwLock::new(cfg)),
         secrets: Arc::new(RwLock::new(secrets)),
         cache: Arc::new(RwLock::new(CachedTelemetry::default())),
+        icon_store: Arc::new(icons::IconStore::new("icon_cache")),
         config_path,
         active_port,
         version,
@@ -111,6 +113,8 @@ async fn main() {
         .route("/api/v1/mobile/action", post(mobile_action_handler))
         .route("/api/v1/events", get(events_sse_handler))
         .route("/api/v1/mastermind/test", post(mastermind_test_handler))
+        .route("/api/apps/:slug/icon", get(app_icon_handler))
+        .route("/api/apps/icons/refresh", post(refresh_icons_handler))
         .route("/api/discover", get(discover_handler))
         .route("/api/discover/sync", post(sync_discover_handler))
         .route("/api/device/register", post(register_device_handler))
@@ -187,6 +191,7 @@ async fn mobile_dashboard_handler(State(state): State<AppState>) -> impl IntoRes
                 "slug": t.slug,
                 "target_url": t.target_url,
                 "icon": t.icon,
+                "icon_url": t.icon_url,
                 "color": t.color,
                 "size": t.size,
                 "category": t.category,
@@ -462,7 +467,7 @@ async fn sync_mastermind_once(state: &AppState) {
     let sync = fetch_mastermind_manifest(&api_url, &token, insecure_tls).await;
     if sync.connection_status == "connected" {
         let mut mm_map = std::collections::HashMap::new();
-        {
+        let tiles_snapshot = {
             let mut cfg = state.config.write().await;
             let mut changed = false;
             for app in &sync.apps {
@@ -478,6 +483,7 @@ async fn sync_mastermind_once(state: &AppState) {
                         slug: app.slug.clone(),
                         target_url: app.target_url.clone(),
                         icon: app.icon.clone(),
+                        icon_url: None,
                         color: "#0078D7".to_string(),
                         size: config::TileSize::Medium,
                         category: app.source.clone(),
@@ -488,12 +494,19 @@ async fn sync_mastermind_once(state: &AppState) {
             if changed {
                 let _ = save_config(&state.config_path, &cfg);
             }
+            cfg.tiles.clone()
+        };
+        {
+            let mut cache = state.cache.write().await;
+            cache.mastermind_apps = mm_map;
+            cache.mastermind_status = sync.connection_status;
+            cache.mastermind_last_error = None;
+            cache.mastermind_stale = false;
         }
-        let mut cache = state.cache.write().await;
-        cache.mastermind_apps = mm_map;
-        cache.mastermind_status = sync.connection_status;
-        cache.mastermind_last_error = None;
-        cache.mastermind_stale = false;
+        state
+            .icon_store
+            .prefetch_missing(&tiles_snapshot, insecure_tls)
+            .await;
     } else {
         if let Some(ref err) = sync.last_error {
             tracing::warn!("Mastermind sync warning ({}): {}", sync.connection_status, err);
@@ -503,6 +516,93 @@ async fn sync_mastermind_once(state: &AppState) {
         cache.mastermind_last_error = sync.last_error;
         cache.mastermind_stale = !cache.mastermind_apps.is_empty();
     }
+}
+
+async fn app_icon_handler(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> impl IntoResponse {
+    let (target_url, insecure_tls) = {
+        let cfg = state.config.read().await;
+        let Some(tile) = cfg.tiles.iter().find(|t| t.slug == slug) else {
+            return (
+                StatusCode::NOT_FOUND,
+                [(header::CACHE_CONTROL, "no-cache")],
+                Vec::<u8>::new(),
+            )
+                .into_response();
+        };
+        (tile.target_url.clone(), cfg.mastermind_insecure_tls)
+    };
+
+    match state
+        .icon_store
+        .get_or_fetch(&slug, &target_url, insecure_tls, false)
+        .await
+    {
+        Some(icon) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, icon.content_type),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "default-src 'none'; img-src data:; style-src 'unsafe-inline'".to_string(),
+                ),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+                (header::CACHE_CONTROL, "public, max-age=3600".to_string()),
+            ],
+            icon.bytes,
+        )
+            .into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            [(header::CACHE_CONTROL, "no-cache")],
+            Vec::<u8>::new(),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct RefreshIconsPayload {
+    admin_token: String,
+}
+
+async fn refresh_icons_handler(
+    State(state): State<AppState>,
+    Json(payload): Json<RefreshIconsPayload>,
+) -> impl IntoResponse {
+    let sec = state.secrets.read().await;
+    if payload.admin_token != sec.admin_session_token {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    drop(sec);
+
+    state.icon_store.clear_all().await;
+
+    let (tiles, insecure_tls) = {
+        let cfg = state.config.read().await;
+        (cfg.tiles.clone(), cfg.mastermind_insecure_tls)
+    };
+    let total = tiles.len();
+    let results = futures_util::future::join_all(tiles.into_iter().map(|t| {
+        let store = state.icon_store.clone();
+        async move {
+            store
+                .get_or_fetch(&t.slug, &t.target_url, insecure_tls, true)
+                .await
+                .is_some()
+        }
+    }))
+    .await;
+    let refreshed = results.into_iter().filter(|ok| *ok).count();
+
+    Json(serde_json::json!({
+        "ok": true,
+        "refreshed": refreshed,
+        "total": total
+    }))
+    .into_response()
 }
 
 async fn events_sse_handler(
@@ -683,6 +783,7 @@ async fn sync_discover_handler(State(state): State<AppState>) -> impl IntoRespon
                     slug: app.slug,
                     target_url: app.target_url,
                     icon: app.icon,
+                    icon_url: None,
                     color: "#0ea5e9".to_string(),
                     size: config::TileSize::Medium,
                     category: app.source,
@@ -697,6 +798,11 @@ async fn sync_discover_handler(State(state): State<AppState>) -> impl IntoRespon
         let mut cache = state.cache.write().await;
         cache.tile_health = health_map;
     }
+
+    state
+        .icon_store
+        .prefetch_missing(&updated_cfg.tiles, updated_cfg.mastermind_insecure_tls)
+        .await;
 
     if !updated_cfg.mastermind_bridge_token.is_empty() {
         updated_cfg.mastermind_bridge_token = "***".to_string();

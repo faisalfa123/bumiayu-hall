@@ -11,6 +11,22 @@ import {
   Terminal,
 } from 'lucide-react';
 
+const KNOWN_APP_ICONS = new Set([
+  'brain',
+  'box',
+  'shield',
+  'film',
+  'home',
+  'cpu',
+  'terminal',
+  'activity',
+]);
+
+export function isKnownAppIcon(name?: string): boolean {
+  if (!name) return false;
+  return KNOWN_APP_ICONS.has(name.trim().toLowerCase());
+}
+
 export function AppIcon({ name, className = 'w-8 h-8' }: { name: string; className?: string }) {
   switch (name.toLowerCase()) {
     case 'brain':

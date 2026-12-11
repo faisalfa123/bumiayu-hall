@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.10.00] - 2026-12-11
+### Added
+- **Favicon & Ikon PWA iOS/Android**: Logo minimalis 2x2 Metro Tiles (`favicon.svg`, multi-size `favicon.ico`, `apple-touch-icon.png` 180x180 opaque `#0a0a0c`, `icons/icon-192.png`, `icons/icon-512.png`, `icons/icon-512-maskable.png`) beserta pembaruan `manifest.webmanifest`, `index.html`, `sw.js` (`bumiayu-hall-v2`), dan logo pada top bar aplikasi.
+- **Auto-Extractor Logo Aplikasi Asli (`GET /api/apps/:slug/icon`)**: Mengekstrak ikon asli dari HTML dan web manifest tiap aplikasi target (mendukung inline SVG `data:image/svg+xml` seperti Senandung, path relatif, dan sub-path seperti Kompic) dengan perlindungan anti-SSRF same-origin, validasi magic bytes, cache memori + disk (`icon_cache/`), serta fallback monogram 2 huruf pengganti bola globe.
+- **Kontrol & Konsistensi UI (`AppLogo`)**: Field opsional `icon_url` di `config.yaml`, endpoint admin `POST /api/apps/icons/refresh` + tombol **Muat Ulang Ikon** di tab Pengaturan, dan tampilan thumbnail logo asli di dashboard kartu aplikasi maupun daftar Aplikasi Terdaftar.
+
 ## [0.9.00] - 2026-12-11
 ### Fixed & Added
 - **Fix Seamless Reverse Proxy (`/p/<slug>/`)**: Menambahkan route `/p/:slug/` yang sebelumnya jatuh ke fallback `index.html`, dukungan HTTPS self-signed lokal, serta HTML `<base>` / `href` / `src` / `Location` rewriting agar aplikasi tujuan benar-benar terbuka ke port targetnya.
