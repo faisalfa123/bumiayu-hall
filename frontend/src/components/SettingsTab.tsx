@@ -13,11 +13,13 @@ import {
   Trash2,
   Unlock,
 } from 'lucide-react';
-import { AppConfig, SystemInfo, TileItem } from '../types';
+import { AppConfig, MastermindConnectionStatus, SystemInfo, TileItem } from '../types';
 
 interface SettingsTabProps {
   config: AppConfig;
   systemInfo: SystemInfo | null;
+  mastermindStatus?: MastermindConnectionStatus | null;
+  adminToken?: string | null;
   isAdmin: boolean;
   cardClass: string;
   userName: string;
@@ -44,6 +46,8 @@ const THEME_OPTIONS = [
 export function SettingsTab({
   config,
   systemInfo,
+  mastermindStatus,
+  adminToken,
   isAdmin,
   cardClass,
   userName,
@@ -63,6 +67,13 @@ export function SettingsTab({
   const [loginError, setLoginError] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [syncing, setSyncing] = useState(false);
+
+  // Mastermind v2 Bridge Settings
+  const [mmUrl, setMmUrl] = useState(config.mastermind_api_url || 'https://127.0.0.1:8443');
+  const [mmToken, setMmToken] = useState(config.mastermind_bridge_token || '');
+  const [mmInsecure, setMmInsecure] = useState(Boolean(config.mastermind_insecure_tls));
+  const [mmLocalScan, setMmLocalScan] = useState(Boolean(config.enable_local_port_scan));
+  const [testingMm, setTestingMm] = useState(false);
 
   // Manual App Add form
   const [appName, setAppName] = useState('');
@@ -324,6 +335,103 @@ export function SettingsTab({
           </form>
         ) : (
           <div className="space-y-4">
+            {/* Koneksi Mastermind v2 */}
+            <div className="p-3.5 rounded-xl bg-black/20 border border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-semibold">Koneksi Mastermind v2</div>
+                <span className="text-[11px] font-semibold">
+                  {mastermindStatus?.status === 'connected' && <span className="text-emerald-400">Terhubung</span>}
+                  {mastermindStatus?.status === 'token_missing' && <span className="text-amber-400">Token belum diatur</span>}
+                  {mastermindStatus?.status === 'token_invalid' && <span className="text-rose-400">Token ditolak (401)</span>}
+                  {mastermindStatus?.status === 'unreachable' && <span className="text-rose-400">Tidak terjangkau</span>}
+                  {!mastermindStatus?.status && <span className="opacity-55">Memeriksa...</span>}
+                </span>
+              </div>
+              {mastermindStatus?.last_error && (
+                <div className="text-[11px] text-rose-300">{mastermindStatus.last_error}</div>
+              )}
+              <div className="space-y-2">
+                <input
+                  type="text"
+                  value={mmUrl}
+                  onChange={(e) => setMmUrl(e.target.value)}
+                  placeholder="https://127.0.0.1:8443"
+                  className="w-full px-3 py-1.5 rounded-xl bg-black/30 border border-white/10 text-xs font-mono"
+                />
+                <input
+                  type="password"
+                  value={mmToken}
+                  onChange={(e) => setMmToken(e.target.value)}
+                  placeholder="Bridge Token (X-Bumiayu-Bridge-Token)"
+                  className="w-full px-3 py-1.5 rounded-xl bg-black/30 border border-white/10 text-xs font-mono"
+                />
+                <label className="flex items-center gap-2 text-[11px] opacity-80">
+                  <input
+                    type="checkbox"
+                    checked={mmInsecure}
+                    onChange={(e) => setMmInsecure(e.target.checked)}
+                  />
+                  <span>Izinkan sertifikat TLS self-signed</span>
+                </label>
+                <label className="flex items-center gap-2 text-[11px] opacity-80">
+                  <input
+                    type="checkbox"
+                    checked={mmLocalScan}
+                    onChange={(e) => setMmLocalScan(e.target.checked)}
+                  />
+                  <span>Aktifkan deteksi layanan web lokal nyata (opsional)</span>
+                </label>
+              </div>
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={testingMm}
+                  onClick={async () => {
+                    setTestingMm(true);
+                    try {
+                      const res = await fetch('/api/v1/mastermind/test', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          admin_token: adminToken || '',
+                          mastermind_api_url: mmUrl,
+                          mastermind_bridge_token: mmToken,
+                          mastermind_insecure_tls: mmInsecure,
+                        }),
+                      });
+                      const data = await res.json();
+                      flash(
+                        data.connection_status === 'connected'
+                          ? `Terhubung (${data.apps?.length ?? 0} app ditemukan).`
+                          : data.last_error || `Status: ${data.connection_status}`
+                      );
+                    } finally {
+                      setTestingMm(false);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-white/10 text-xs font-semibold active:scale-95 disabled:opacity-50"
+                >
+                  {testingMm ? 'Menguji...' : 'Test Koneksi'}
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onSaveConfig({
+                      ...config,
+                      mastermind_api_url: mmUrl,
+                      mastermind_bridge_token: mmToken,
+                      mastermind_insecure_tls: mmInsecure,
+                      enable_local_port_scan: mmLocalScan,
+                    });
+                    flash('Konfigurasi Mastermind disimpan.');
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-sky-600 text-white text-xs font-semibold active:scale-95"
+                >
+                  Simpan Koneksi
+                </button>
+              </div>
+            </div>
+
             {/* Sinkronisasi Server Nyata */}
             <div className="p-3 rounded-xl bg-black/20 border border-white/10 space-y-2.5">
               <div className="flex items-center justify-between gap-2">

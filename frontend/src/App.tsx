@@ -459,6 +459,8 @@ export default function App() {
         <SettingsTab
           config={config}
           systemInfo={systemInfo}
+          mastermindStatus={dashboard?.mastermind ?? null}
+          adminToken={adminToken}
           isAdmin={isAdmin}
           cardClass={cardClass}
           userName={userName}

@@ -10,7 +10,7 @@ use tokio::sync::RwLock;
 
 use crate::auth::SecretsConfig;
 use crate::config::AppConfig;
-use crate::discovery::{SystemInfo, SystemStats};
+use crate::discovery::{DiscoveredApp, SystemInfo, SystemStats};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug, Default)]
@@ -18,6 +18,10 @@ pub struct CachedTelemetry {
     pub stats: Option<SystemStats>,
     pub info: Option<SystemInfo>,
     pub tile_health: HashMap<String, bool>,
+    pub mastermind_status: String,
+    pub mastermind_last_error: Option<String>,
+    pub mastermind_stale: bool,
+    pub mastermind_apps: HashMap<String, DiscoveredApp>,
 }
 
 #[derive(Clone)]

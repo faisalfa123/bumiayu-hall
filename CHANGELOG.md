@@ -1,7 +1,8 @@
 # Changelog
 
-## [0.7.00] - 2026-12-11
+## [0.8.00] - 2026-12-11
 ### Changed & Added
+- **Integrasi Mastermind v2 + Refined UI/UX Overhaul**: Menggabungkan autentikasi Bridge Token (`X-Bumiayu-Bridge-Token`), manifest sync, SSE status, dan kontrol service Mastermind v2 ke dalam antarmuka baru.
 - **Refined Top Bar & Surface UI**: Logo + nama server/user & indikator jaringan seimbang di kiri, avatar rapi di kanan, dan kartu aplikasi bergaya netral gelap dengan 1 warna aksen harmonis.
 - **Navigasi Permanen & Halaman Pengaturan Penuh**: Bottom navigation bar selalu tampil di mobile maupun desktop; tab **Pengaturan** menjadi halaman penuh (bukan popup) dengan pola **Unlock-to-Manage** untuk akses Admin.
 - **Deteksi Layanan Nyata (Tanpa Dummy/Template)**: Menghapus daftar port tebakan palsu (AdGuard, Portainer, Jellyfin, Cockpit) dan menggantinya dengan pembacaan port aktif (`ss -tlnH` + `<title>` HTML) serta endpoint `POST /api/discover/sync`.

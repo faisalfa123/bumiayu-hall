@@ -15,7 +15,16 @@ export interface AppConfig {
   title: string;
   accent_color: string;
   mastermind_api_url?: string;
+  mastermind_bridge_token?: string;
+  mastermind_insecure_tls?: boolean;
+  enable_local_port_scan?: boolean;
   tiles: TileItem[];
+}
+
+export interface MastermindConnectionStatus {
+  status: 'connected' | 'token_missing' | 'token_invalid' | 'unreachable' | string;
+  last_error?: string | null;
+  stale?: boolean;
 }
 
 export interface SystemInfo {
@@ -34,6 +43,9 @@ export interface DiscoveredApp {
   target_url: string;
   icon: string;
   source: string;
+  status?: string;
+  running?: boolean;
+  healthy?: boolean;
 }
 
 export interface DiskInfo {
@@ -63,7 +75,10 @@ export interface SystemStats {
 }
 
 export interface DashboardTile extends TileItem {
-  status?: 'Live' | 'Down';
+  status?: 'Live' | 'Down' | 'Offline' | string;
+  running?: boolean;
+  healthy?: boolean;
+  mastermind_managed?: boolean;
 }
 
 export interface SystemCapsule {
@@ -84,6 +99,7 @@ export interface SystemCapsule {
 export interface MobileDashboardResponse {
   system_capsule: SystemCapsule;
   application_tiles: DashboardTile[];
+  mastermind?: MastermindConnectionStatus;
 }
 
 export interface MobilePerformanceResponse {
