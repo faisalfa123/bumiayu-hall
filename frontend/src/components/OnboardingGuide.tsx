@@ -1,21 +1,26 @@
 import { useState } from 'react';
-import { Check, Sparkles, X } from 'lucide-react';
+import { Check, Compass, X } from 'lucide-react';
 
 const STEPS = [
   {
-    title: 'Selamat Datang di Bumiayu Hall',
+    title: '1. Pantau Server Sekilas di Top Bar',
     description:
-      'Semua aplikasi server Anda disatukan dalam satu portal cepat. Ketuk kartu aplikasi untuk membukanya secara instan tanpa keluar dari PWA.',
+      'Bar atas menampilkan identitas server, alamat IP / Tailscale aktif, serta kapsul CPU, RAM, dan jaringan secara ringkas.',
   },
   {
-    title: 'Sinkronisasi Otomatis Mastermind',
+    title: '2. Ketuk Aplikasi untuk Membuka Seamless',
     description:
-      'Aplikasi yang aktif di server Anda akan terdeteksi otomatis di latar belakang dan langsung muncul di dashboard.',
+      'Setiap kartu adalah jembatan langsung (/p/nama-app/) ke web app di server Anda. Di iPhone PWA, Anda tetap berada di satu jendela tanpa terlempar ke Safari.',
   },
   {
-    title: 'Performa & Pengaturan',
+    title: '3. Tab Performa & 3D (Coming Soon)',
     description:
-      'Pantau kondisi CPU, RAM, Disk, dan jaringan melalui menu Performa, atau sesuaikan tampilan di Pengaturan.',
+      'Gunakan tab Performa untuk memantau penyimpanan disk, proses teratas, dan uptime server. Peta 3D sedang ditangguhkan sementara agar launcher tetap ringan.',
+  },
+  {
+    title: '4. Pengaturan, Bantuan & Mode Admin',
+    description:
+      'Semua tema, profil, tutorial, dan akses Admin ada di tab Pengaturan. Buka Kunci Admin di sana untuk menyinkronkan aplikasi nyata dari server Anda.',
   },
 ];
 
@@ -49,17 +54,17 @@ export function OnboardingGuide({ open, onClose }: OnboardingGuideProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-5 animate-fade-up"
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-5 animate-fade-up"
       onClick={finish}
     >
       <div
-        className="w-full max-w-sm bg-[#16181d]/95 border border-white/15 rounded-2xl p-6 shadow-2xl text-white"
+        className="w-full max-w-sm bg-[#16181d] border border-white/15 rounded-2xl p-6 shadow-2xl text-white"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2 text-sky-400 text-xs font-semibold">
-            <Sparkles className="w-4 h-4" />
-            <span>Panduan Singkat ({stepIdx + 1}/{STEPS.length})</span>
+            <Compass className="w-4 h-4" />
+            <span>Panduan Awal ({stepIdx + 1}/{STEPS.length})</span>
           </div>
           <button
             onClick={finish}
@@ -70,13 +75,24 @@ export function OnboardingGuide({ open, onClose }: OnboardingGuideProps) {
           </button>
         </div>
 
-        <h3 className="text-lg font-bold mb-2">{step.title}</h3>
-        <p className="text-sm text-white/70 leading-relaxed mb-6">{step.description}</p>
+        <h3 className="text-base font-bold mb-2">{step.title}</h3>
+        <p className="text-xs sm:text-sm text-white/75 leading-relaxed mb-5">{step.description}</p>
+
+        <div className="flex items-center gap-1.5 mb-5">
+          {STEPS.map((_, idx) => (
+            <span
+              key={idx}
+              className={`h-1.5 rounded-full transition-all ${
+                idx === stepIdx ? 'w-6 bg-sky-400' : 'w-1.5 bg-white/20'
+              }`}
+            />
+          ))}
+        </div>
 
         <div className="flex items-center justify-between">
           <button
             onClick={finish}
-            className="text-xs text-white/50 hover:text-white transition"
+            className="text-xs text-white/55 hover:text-white transition"
           >
             Lewati
           </button>
@@ -84,14 +100,14 @@ export function OnboardingGuide({ open, onClose }: OnboardingGuideProps) {
             {stepIdx > 0 && (
               <button
                 onClick={() => setStepIdx((i) => i - 1)}
-                className="px-3 py-1.5 text-xs rounded-lg bg-white/10 hover:bg-white/20 transition"
+                className="px-3 py-1.5 text-xs rounded-lg bg-white/10 active:scale-95 transition"
               >
                 Kembali
               </button>
             )}
             <button
               onClick={() => (isLast ? finish() : setStepIdx((i) => i + 1))}
-              className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-sky-600 hover:bg-sky-500 flex items-center gap-1.5 transition active:scale-95"
+              className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-sky-600 text-white flex items-center gap-1.5 active:scale-95 transition"
             >
               {isLast ? (
                 <>

@@ -138,6 +138,7 @@ async fn main() {
         .route("/api/v1/mobile/performance", get(mobile_performance_handler))
         .route("/api/v1/mobile/action", post(mobile_action_handler))
         .route("/api/discover", get(discover_handler))
+        .route("/api/discover/sync", post(sync_discover_handler))
         .route("/api/device/register", post(register_device_handler))
         .route("/api/auth/admin", post(admin_login_handler))
         .route("/api/auth/root", post(root_verify_handler))
@@ -357,6 +358,72 @@ async fn discover_handler(State(state): State<AppState>) -> impl IntoResponse {
         cfg.mastermind_api_url.clone()
     };
     Json(discover_all_apps(&state.http_client, &api_url, state.active_port).await)
+}
+
+fn is_legacy_dummy_tile(tile: &config::TileItem) -> bool {
+    matches!(
+        tile.id.as_str(),
+        "mastermind-core" | "portainer" | "adguard" | "jellyfin"
+    ) || (tile.slug == "cockpit" && tile.category == "Local Port Scan")
+}
+
+async fn sync_discover_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let api_url = {
+        let cfg = state.config.read().await;
+        cfg.mastermind_api_url.clone()
+    };
+    let discovered = discover_all_apps(&state.http_client, &api_url, state.active_port).await;
+    let mut health_map = std::collections::HashMap::new();
+
+    let updated_cfg = {
+        let mut cfg = state.config.write().await;
+
+        let mut kept_tiles = Vec::with_capacity(cfg.tiles.len());
+        for tile in cfg.tiles.drain(..) {
+            let live = state
+                .http_client
+                .head(&tile.target_url)
+                .timeout(std::time::Duration::from_millis(400))
+                .send()
+                .await
+                .is_ok();
+            if is_legacy_dummy_tile(&tile) && !live {
+                continue;
+            }
+            health_map.insert(tile.slug.clone(), live);
+            kept_tiles.push(tile);
+        }
+        cfg.tiles = kept_tiles;
+
+        for app in discovered {
+            let exists = cfg
+                .tiles
+                .iter()
+                .any(|t| t.slug == app.slug || t.target_url == app.target_url);
+            if !exists {
+                health_map.insert(app.slug.clone(), true);
+                cfg.tiles.push(config::TileItem {
+                    id: format!("{}-auto", app.slug),
+                    name: app.name,
+                    slug: app.slug,
+                    target_url: app.target_url,
+                    icon: app.icon,
+                    color: "#0ea5e9".to_string(),
+                    size: config::TileSize::Medium,
+                    category: app.source,
+                });
+            }
+        }
+        let _ = save_config(&state.config_path, &cfg);
+        cfg.clone()
+    };
+
+    {
+        let mut cache = state.cache.write().await;
+        cache.tile_health = health_map;
+    }
+
+    Json(updated_cfg)
 }
 
 async fn get_config_handler(State(state): State<AppState>) -> impl IntoResponse {

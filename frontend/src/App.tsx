@@ -1,57 +1,49 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+import { Box, Gauge, LayoutGrid, Search, Settings, User, Wifi } from 'lucide-react';
 import {
-  Activity,
-  Box,
-  Cpu,
-  Gauge,
-  LayoutGrid,
-  Moon,
-  MoreHorizontal,
-  Power,
-  Rocket,
-  Search,
-  Settings,
-  Shield,
-  Sun,
-  User,
-  Wifi,
-} from 'lucide-react';
-import { AppConfig, SystemInfo, SystemStats } from './types';
+  AppConfig,
+  DashboardTile,
+  MobileDashboardResponse,
+  MobilePerformanceResponse,
+  SystemInfo,
+} from './types';
 import { AppTileCard } from './components/AppTileCard';
 import { OnboardingGuide } from './components/OnboardingGuide';
-import { SettingsModal } from './components/SettingsModal';
+import { Office3DView } from './components/Office3DView';
+import { SettingsTab } from './components/SettingsTab';
 
-const Office3DView = lazy(() =>
-  import('./components/Office3DView').then((m) => ({ default: m.Office3DView }))
-);
+type BottomTab = 'home' | 'perf' | 'space3d' | 'settings';
 
-type BottomTab = 'home' | 'perf' | 'space3d' | 'appmgr';
+const THEME_ACCENT: Record<string, string> = {
+  slate: '#38bdf8',
+  matcha: '#34d399',
+  teak: '#f59e0b',
+  hokkaido: '#0284c7',
+};
 
 export default function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const [dashboard, setDashboard] = useState<MobileDashboardResponse | null>(null);
+  const [perf, setPerf] = useState<MobilePerformanceResponse | null>(null);
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
-  const [stats, setStats] = useState<SystemStats | null>(null);
 
   const [adminToken, setAdminToken] = useState<string | null>(() =>
     localStorage.getItem('bumiayu_admin_token')
   );
-  const [userName, setUserName] = useState(() => localStorage.getItem('bumiayu_user_name') || 'Pengguna');
+  const [userName, setUserName] = useState(() => localStorage.getItem('bumiayu_user_name') || 'kuro');
   const [avatarUrl, setAvatarUrl] = useState(() => localStorage.getItem('bumiayu_avatar') || '');
-  const [darkMode, setDarkMode] = useState(() => localStorage.getItem('bumiayu_theme') !== 'light');
-  const [themePreset, setThemePreset] = useState(() => localStorage.getItem('bumiayu_preset') || 'default');
+  const [themePreset, setThemePreset] = useState(() => localStorage.getItem('bumiayu_preset') || 'slate');
   const [now, setNow] = useState(() => new Date());
 
   const [activeTab, setActiveTab] = useState<BottomTab>('home');
   const [serviceStates, setServiceStates] = useState<Record<string, boolean>>({});
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [userSettingsOpen, setUserSettingsOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
   const [query, setQuery] = useState('');
 
-  // Hidden Admin Login inside "Tentang Aplikasi"
-  const [showAdminLogin, setShowAdminLogin] = useState(false);
-  const [adminPassInput, setAdminPassInput] = useState('');
-  const [authError, setAuthError] = useState('');
+  // Inline root confirmation inside Performa tab
+  const [perfAction, setPerfAction] = useState<string | null>(null);
+  const [perfRootPwd, setPerfRootPwd] = useState('');
+  const [perfMsg, setPerfMsg] = useState('');
 
   const isAdmin = Boolean(adminToken);
 
@@ -59,12 +51,14 @@ export default function App() {
     Promise.all([
       fetch('/api/config').then((r) => r.json()),
       fetch('/api/system-info').then((r) => r.json()),
-      fetch('/api/v1/system/stats').then((r) => r.json()),
+      fetch('/api/v1/mobile/dashboard').then((r) => r.json()),
+      fetch('/api/v1/mobile/performance').then((r) => r.json()),
     ])
-      .then(([cfg, sys, st]) => {
+      .then(([cfg, sys, dash, pf]) => {
         setConfig(cfg);
         setSystemInfo(sys);
-        setStats(st);
+        setDashboard(dash);
+        setPerf(pf);
         if (!localStorage.getItem('bumiayu_hall_onboarded')) {
           setGuideOpen(true);
         }
@@ -76,13 +70,13 @@ export default function App() {
     loadData();
     const timer = setInterval(() => {
       setNow(new Date());
-      fetch('/api/v1/system/stats')
+      fetch('/api/v1/mobile/dashboard')
         .then((r) => r.json())
-        .then(setStats)
+        .then(setDashboard)
         .catch(() => {});
-      fetch('/api/config')
+      fetch('/api/v1/mobile/performance')
         .then((r) => r.json())
-        .then(setConfig)
+        .then(setPerf)
         .catch(() => {});
     }, 10000);
     return () => clearInterval(timer);
@@ -94,32 +88,39 @@ export default function App() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(newCfg),
     });
-    if (res.ok) setConfig(newCfg);
+    if (res.ok) {
+      setConfig(newCfg);
+      loadData();
+    }
   };
 
-  const handleAdminLogin = async () => {
-    setAuthError('');
+  const handleSyncServerApps = async () => {
+    const res = await fetch('/api/discover/sync', { method: 'POST' });
+    if (res.ok) {
+      const updated = await res.json();
+      setConfig(updated);
+      loadData();
+    }
+  };
+
+  const handleAdminLogin = async (password: string): Promise<string | null> => {
     const res = await fetch('/api/auth/admin', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password: adminPassInput }),
+      body: JSON.stringify({ password }),
     });
     const data = await res.json();
     if (res.ok && data.admin_token) {
       localStorage.setItem('bumiayu_admin_token', data.admin_token);
       setAdminToken(data.admin_token);
-      setAdminPassInput('');
-      setShowAdminLogin(false);
-      setUserSettingsOpen(false);
-    } else {
-      setAuthError(data.error || 'Sandi Admin salah');
+      return null;
     }
+    return data.error || 'Sandi Admin salah';
   };
 
-  const switchToUserMode = () => {
+  const handleLockAdmin = () => {
     localStorage.removeItem('bumiayu_admin_token');
     setAdminToken(null);
-    setSettingsOpen(false);
   };
 
   const toggleService = async (slug: string, enable: boolean) => {
@@ -131,71 +132,78 @@ export default function App() {
     });
   };
 
-  const handleServerAction = async (action: string) => {
-    const rootPassword = window.prompt(`Masukkan Sandi Root untuk aksi "${action}":`);
-    if (!rootPassword) return;
+  const handleServerAction = async (action: string, rootPassword: string): Promise<boolean> => {
     const res = await fetch('/api/server/action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action, root_password: rootPassword }),
     });
-    if (res.ok) {
-      alert(`Aksi ${action} berhasil dikirim.`);
-    } else {
-      alert('Sandi Root salah!');
-    }
+    return res.ok;
   };
 
-  const filteredTiles =
-    config?.tiles.filter(
-      (t) =>
-        t.name.toLowerCase().includes(query.toLowerCase()) ||
-        t.category.toLowerCase().includes(query.toLowerCase())
-    ) ?? [];
+  const tiles: DashboardTile[] = dashboard?.application_tiles ?? config?.tiles ?? [];
+  const filteredTiles = tiles.filter(
+    (t) =>
+      t.name.toLowerCase().includes(query.toLowerCase()) ||
+      t.category.toLowerCase().includes(query.toLowerCase())
+  );
 
-  const presetBg =
+  const isLight = themePreset === 'hokkaido';
+  const bgClass =
     themePreset === 'matcha'
-      ? 'bg-[#0d1a14] text-emerald-50'
-      : themePreset === 'hokkaido'
-      ? 'bg-slate-100 text-slate-900'
+      ? 'bg-[#0c1712] text-emerald-50'
       : themePreset === 'teak'
-      ? 'bg-[#1a130d] text-amber-50'
-      : darkMode
-      ? 'bg-[#0a0a0c] text-white'
-      : 'bg-slate-100 text-slate-900';
-  const bgClass = presetBg;
-  const cardClass =
-    themePreset === 'hokkaido' || !darkMode
-      ? 'bg-white border-slate-200 shadow-sm'
-      : 'bg-[#16181d] border-white/10';
+      ? 'bg-[#17110c] text-amber-50'
+      : isLight
+      ? 'bg-slate-100 text-slate-900'
+      : 'bg-[#0b0d11] text-slate-100';
+
+  const cardClass = isLight
+    ? 'bg-white border-slate-200/90 shadow-sm'
+    : 'bg-[#151820] border-white/10';
+
+  const accentHex = THEME_ACCENT[themePreset] || '#38bdf8';
+  const capsule = dashboard?.system_capsule;
+  const hostDisplay = capsule?.hostname || perf?.hostname || 'DietPi';
+  const ipDisplay = capsule?.tailscale_ip || capsule?.lan_ip || systemInfo?.tailscale_ip || systemInfo?.lan_ip || window.location.hostname;
 
   return (
-    <div className={`min-h-screen ${bgClass} px-4 pt-3 pb-24 max-w-md mx-auto transition-colors`}>
-      {/* Compact Top Bar Header */}
-      <header className="flex items-center justify-between py-2 mb-3">
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] opacity-60">Hai,</span>
-            <h1 className="text-base font-bold tracking-tight truncate">
-              {isAdmin ? 'Admin' : userName}
-            </h1>
-            {isAdmin && (
-              <span className="text-[9px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-400 font-mono">
-                ADMIN
-              </span>
-            )}
+    <div className={`min-h-screen ${bgClass} px-4 pt-4 pb-24 max-w-md mx-auto transition-colors`}>
+      {/* Balanced Top Bar */}
+      <header className="flex items-center justify-between gap-3 pb-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <div
+            className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+            style={{ backgroundColor: `${accentHex}20`, color: accentHex }}
+          >
+            <LayoutGrid className="w-5 h-5" />
           </div>
-          <div id="system-status-bar" className="flex items-center gap-1.5 text-[10px] opacity-60 font-mono truncate">
-            <span className="text-emerald-400">:{systemInfo?.active_port ?? 1001}</span>
-            <span>·</span>
-            <span className="truncate">{systemInfo?.tailscale_ip || systemInfo?.lan_ip || window.location.hostname}</span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h1 className="text-sm font-bold tracking-tight truncate">
+                {config?.title ?? 'Bumiayu Hall'}
+              </h1>
+              {isAdmin && (
+                <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-semibold">
+                  ADMIN
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 text-[11px] opacity-60 truncate">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+              <span className="truncate">
+                {userName} · {hostDisplay} · {ipDisplay}
+              </span>
+            </div>
           </div>
         </div>
 
         <button
-          onClick={() => (isAdmin ? setSettingsOpen(true) : setUserSettingsOpen(true))}
-          className="w-9 h-9 rounded-full overflow-hidden border-2 border-amber-400/80 bg-white/10 flex items-center justify-center shrink-0 active:scale-95 transition-transform duration-100"
-          aria-label="Profil Pengguna"
+          onClick={() => setActiveTab('settings')}
+          className={`w-9 h-9 rounded-full overflow-hidden border flex items-center justify-center shrink-0 active:scale-95 transition ${
+            isAdmin ? 'border-emerald-400/70' : 'border-white/15'
+          } bg-white/5`}
+          aria-label="Profil & Pengaturan"
         >
           {avatarUrl ? (
             <img src={avatarUrl} alt="Avatar" className="w-full h-full object-cover" />
@@ -206,134 +214,141 @@ export default function App() {
       </header>
 
       {activeTab === 'home' && (
-        <>
+        <div className="space-y-4">
           {/* System Status Capsule Bar */}
-          <div className="flex overflow-x-auto space-x-3 scrollbar-none pb-2 mb-3">
-            {/* Capsule 1: CPU */}
-            <div className="bg-white/5 backdrop-blur-md rounded-xl p-3 border border-white/10 min-w-[160px] shrink-0">
-              <div className="text-[10px] uppercase tracking-wider opacity-60">CPU</div>
+          <div className="flex overflow-x-auto space-x-2.5 scrollbar-none pb-1">
+            <div className={`rounded-xl p-3 border min-w-[144px] shrink-0 ${cardClass}`}>
+              <div className="text-[10px] uppercase tracking-wider opacity-55">CPU</div>
               <div className="flex items-baseline justify-between mt-1">
-                <span className="text-lg font-bold font-mono">{stats ? `${stats.cpu_percent.toFixed(0)}%` : '--%'}</span>
-                <span className="text-xs text-amber-400 font-mono">
-                  {stats?.cpu_temp_c ? `${stats.cpu_temp_c.toFixed(1)}°C` : 'N/A'}
+                <span className="text-base font-bold font-mono">
+                  {capsule ? `${capsule.cpu_percent.toFixed(0)}%` : '--%'}
+                </span>
+                <span className="text-[11px] text-amber-400 font-mono">
+                  {capsule?.cpu_temp_c ? `${capsule.cpu_temp_c.toFixed(1)}°C` : 'N/A'}
                 </span>
               </div>
             </div>
 
-            {/* Capsule 2: RAM */}
-            <div className="bg-white/5 backdrop-blur-md rounded-xl p-3 border border-white/10 min-w-[160px] shrink-0">
-              <div className="flex justify-between text-[10px] opacity-60 mb-1.5">
+            <div className={`rounded-xl p-3 border min-w-[152px] shrink-0 ${cardClass}`}>
+              <div className="flex justify-between text-[10px] opacity-55 mb-1.5">
                 <span>RAM</span>
-                <span className="font-mono">{stats ? `${stats.ram_used_mb} MB` : '--'}</span>
+                <span className="font-mono">{capsule ? `${capsule.ram_used_mb} MB` : '--'}</span>
               </div>
               <div className="h-1 rounded-full bg-white/10 overflow-hidden">
                 <div
                   className="h-full bg-emerald-400 transition-all duration-300"
-                  style={{ width: `${Math.min(100, stats?.ram_percent ?? 0)}%` }}
+                  style={{ width: `${Math.min(100, capsule?.ram_percent ?? 0)}%` }}
                 />
               </div>
               <div className="text-[10px] opacity-50 mt-1 font-mono">
-                {stats ? `dari ${stats.ram_total_mb} MB` : '-'}
+                {capsule ? `dari ${capsule.ram_total_mb} MB` : '-'}
               </div>
             </div>
 
-            {/* Capsule 3: Net */}
-            <div className="bg-white/5 backdrop-blur-md rounded-xl p-3 border border-white/10 min-w-[160px] shrink-0">
-              <div className="flex items-center justify-between text-[10px] opacity-60">
-                <span className="flex items-center gap-1"><Wifi className="w-3 h-3" /> Net</span>
-                <span className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${systemInfo?.tailscale_ip ? 'bg-emerald-500/20 text-emerald-400' : 'bg-white/10 text-white/60'}`}>
-                  {systemInfo?.tailscale_ip ? 'Tailscale Active' : 'Inactive'}
+            <div className={`rounded-xl p-3 border min-w-[152px] shrink-0 ${cardClass}`}>
+              <div className="flex items-center justify-between text-[10px] opacity-55">
+                <span className="flex items-center gap-1">
+                  <Wifi className="w-3 h-3" /> Net
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
+                    capsule?.tailscale_ip ? 'bg-emerald-500/20 text-emerald-400' : 'bg-white/10 opacity-70'
+                  }`}
+                >
+                  {capsule?.tailscale_ip ? 'Tailscale' : 'LAN'}
                 </span>
               </div>
-              <div className="text-xs font-mono font-semibold mt-1.5 truncate">
-                {stats?.hostname ?? 'DietPi'}
-              </div>
+              <div className="text-xs font-mono font-semibold mt-1.5 truncate">{hostDisplay}</div>
             </div>
 
-            {/* Capsule 4: Info (Clock & Date) */}
-            <div className="bg-white/5 backdrop-blur-md rounded-xl p-3 border border-white/10 min-w-[160px] shrink-0">
-              <div className="text-lg font-bold font-mono leading-tight">
+            <div className={`rounded-xl p-3 border min-w-[136px] shrink-0 ${cardClass}`}>
+              <div className="text-base font-bold font-mono leading-tight">
                 {now.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}
               </div>
-              <div className="text-[10px] opacity-60 mt-0.5">
+              <div className="text-[10px] opacity-55 mt-0.5">
                 {now.toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short' })}
               </div>
             </div>
           </div>
 
-          {/* Quick Access (Admin Only) OR Search Bar (User) */}
-          {isAdmin ? (
-            <div className="mb-5">
-              <div className="text-xs font-semibold opacity-70 mb-2.5">Quick Access (Server)</div>
-              <div className="grid grid-cols-5 gap-2">
-                {[
-                  { label: 'Wi-Fi', icon: Wifi, action: 'network-restart' },
-                  { label: 'Usage', icon: Activity, action: 'usage-check' },
-                  { label: 'Reboot', icon: Power, action: 'reboot' },
-                  { label: 'Proxy', icon: Shield, action: 'proxy-reload' },
-                  { label: 'More', icon: MoreHorizontal, action: 'more' },
-                ].map((q) => (
-                  <button
-                    key={q.label}
-                    onClick={() => (q.action === 'more' ? setSettingsOpen(true) : handleServerAction(q.action))}
-                    className={`p-2.5 rounded-xl border ${cardClass} flex flex-col items-center gap-1 hover:border-sky-500/50 transition`}
-                  >
-                    <q.icon className="w-4 h-4 opacity-85" />
-                    <span className="text-[10px] opacity-70">{q.label}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div className={`mb-5 flex items-center gap-2 px-3 py-2.5 rounded-xl border ${cardClass}`}>
-              <Search className="w-4 h-4 opacity-50" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Cari aplikasi..."
-                className="bg-transparent text-sm w-full focus:outline-none"
-              />
-            </div>
-          )}
+          {/* Search Bar */}
+          <div className={`flex items-center gap-2 px-3.5 py-2.5 rounded-xl border ${cardClass}`}>
+            <Search className="w-4 h-4 opacity-45" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Cari aplikasi..."
+              className="bg-transparent text-sm w-full focus:outline-none"
+            />
+          </div>
 
-          {/* App Grid (2 Columns) */}
-          <div id="tile-grid-area" className="space-y-2.5">
-            <div className="flex items-center justify-between text-xs font-semibold opacity-70">
+          {/* App Grid */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between text-xs font-semibold opacity-65">
               <span>Aplikasi ({filteredTiles.length})</span>
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              {filteredTiles.map((tile) => (
-                <AppTileCard
-                  key={tile.id}
-                  tile={tile}
-                  isAdmin={isAdmin}
-                  isEnabled={serviceStates[tile.slug] ?? true}
-                  onToggleService={(slug, next) => {
-                    setServiceStates((prev) => ({ ...prev, [slug]: next }));
-                    toggleService(slug, next);
-                  }}
-                />
-              ))}
-            </div>
+
+            {filteredTiles.length === 0 ? (
+              <div className={`rounded-2xl border p-6 text-center space-y-3 ${cardClass}`}>
+                <div className="text-sm font-semibold">Belum ada aplikasi tersambung</div>
+                <p className="text-xs opacity-60 leading-relaxed">
+                  Bumiayu Hall hanya menampilkan aplikasi nyata yang berjalan di server Anda. Buka
+                  Pengaturan untuk menyinkronkan layanan dari Mastermind atau server lokal.
+                </p>
+                <button
+                  onClick={() => setActiveTab('settings')}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-white active:scale-95 transition"
+                  style={{ backgroundColor: accentHex }}
+                >
+                  Buka Pengaturan & Sinkronkan
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                {filteredTiles.map((tile) => (
+                  <AppTileCard
+                    key={tile.id}
+                    tile={tile}
+                    isAdmin={isAdmin}
+                    isEnabled={serviceStates[tile.slug] ?? tile.status !== 'Down'}
+                    cardClass={cardClass}
+                    accentHex={accentHex}
+                    onToggleService={(slug, next) => {
+                      setServiceStates((prev) => ({ ...prev, [slug]: next }));
+                      toggleService(slug, next);
+                    }}
+                  />
+                ))}
+              </div>
+            )}
           </div>
-        </>
+        </div>
       )}
 
       {activeTab === 'perf' && (
         <div className="space-y-3 animate-fade-up">
-          <h2 className="text-base font-bold">System Analytics</h2>
+          <h2 className="text-base font-bold">Performa Server</h2>
+
+          {perfMsg && (
+            <div className="px-3 py-2 rounded-xl bg-sky-500/15 border border-sky-500/30 text-xs text-sky-300">
+              {perfMsg}
+            </div>
+          )}
+
           <div className="grid grid-cols-1 gap-3">
-            {/* Card 1: Storage */}
-            <div className={`p-4 rounded-2xl border ${cardClass} space-y-2.5`}>
-              <div className="text-xs font-semibold opacity-75">Storage (Root & Eksternal)</div>
-              {stats?.disks?.map((d) => {
+            {/* Storage */}
+            <div className={`p-4 rounded-2xl border space-y-2.5 ${cardClass}`}>
+              <div className="text-xs font-semibold opacity-70">Storage (Root & Eksternal)</div>
+              {perf?.disks?.map((d) => {
                 const pct = d.total_gb > 0 ? (d.used_gb / d.total_gb) * 100 : 0;
                 return (
                   <div key={d.mount} className="space-y-1">
                     <div className="flex justify-between text-[11px] font-mono">
                       <span>{d.mount}</span>
-                      <span>{d.used_gb.toFixed(1)} / {d.total_gb.toFixed(0)} GB ({pct.toFixed(0)}%)</span>
+                      <span>
+                        {d.used_gb.toFixed(1)} / {d.total_gb.toFixed(0)} GB ({pct.toFixed(0)}%)
+                      </span>
                     </div>
                     <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
                       <div className="h-full bg-sky-400" style={{ width: `${Math.min(100, pct)}%` }} />
@@ -343,111 +358,145 @@ export default function App() {
               })}
             </div>
 
-            {/* Card 2: Top 3 Processes */}
-            <div className={`p-4 rounded-2xl border ${cardClass} space-y-2`}>
-              <div className="text-xs font-semibold opacity-75">Top 3 Processes</div>
-              {stats?.top_processes?.map((p, idx) => (
-                <div key={`${p.name}-${idx}`} className="flex items-center justify-between text-xs py-1 border-b border-white/5 last:border-0">
-                  <span className="font-mono truncate max-w-[160px]">{p.name}</span>
-                  <span className="font-mono text-[11px] opacity-75">
+            {/* Top 3 Processes */}
+            <div className={`p-4 rounded-2xl border space-y-2 ${cardClass}`}>
+              <div className="text-xs font-semibold opacity-70">Top 3 Processes</div>
+              {perf?.top_processes?.map((p, idx) => (
+                <div
+                  key={`${p.name}-${idx}`}
+                  className="flex items-center justify-between text-xs py-1 border-b border-white/5 last:border-0"
+                >
+                  <span className="font-mono truncate max-w-[170px]">{p.name}</span>
+                  <span className="font-mono text-[11px] opacity-70">
                     {p.memory_mb} MB · {p.cpu_percent.toFixed(1)}%
                   </span>
                 </div>
               ))}
             </div>
 
-            {/* Card 3: System Uptime & OS */}
-            <div className={`p-4 rounded-2xl border ${cardClass} flex items-center justify-between`}>
+            {/* Uptime & OS */}
+            <div className={`p-4 rounded-2xl border flex items-center justify-between ${cardClass}`}>
               <div>
-                <div className="text-xs font-semibold opacity-75">System Uptime & OS</div>
-                <div className="text-sm font-bold mt-1">{stats?.os_name ?? 'DietPi / Linux'}</div>
-                <div className="text-[11px] opacity-60 font-mono">Hostname: {stats?.hostname ?? '-'}</div>
+                <div className="text-xs font-semibold opacity-70">System Uptime & OS</div>
+                <div className="text-sm font-bold mt-1">{perf?.os_name ?? 'DietPi / Linux'}</div>
+                <div className="text-[11px] opacity-60 font-mono">Hostname: {perf?.hostname ?? '-'}</div>
               </div>
               <div className="text-right">
-                <div className="text-lg font-bold font-mono text-emerald-400">{stats?.uptime_hours ?? 0}j</div>
-                <div className="text-[10px] opacity-60">Uptime</div>
+                <div className="text-lg font-bold font-mono text-emerald-400">
+                  {perf?.uptime_hours ?? 0}j
+                </div>
+                <div className="text-[10px] opacity-55">Uptime</div>
               </div>
             </div>
           </div>
 
           {isAdmin && (
-            <div className={`p-3.5 rounded-2xl border ${cardClass} space-y-2`}>
-              <div className="text-xs font-semibold opacity-75">Kontrol Power Server (Sandi Root)</div>
+            <div className={`p-4 rounded-2xl border space-y-2.5 ${cardClass}`}>
+              <div className="text-xs font-semibold opacity-70">Kontrol Power Server (Sandi Root)</div>
               <div className="grid grid-cols-3 gap-2">
                 <button
-                  onClick={() => handleServerAction('start-services')}
-                  className="py-2 rounded-xl bg-emerald-600/80 hover:bg-emerald-500 text-white text-xs font-semibold"
+                  onClick={() => setPerfAction('start-services')}
+                  className="py-2 rounded-xl bg-emerald-600/80 text-white text-xs font-semibold active:scale-95"
                 >
                   Start
                 </button>
                 <button
-                  onClick={() => handleServerAction('reboot')}
-                  className="py-2 rounded-xl bg-amber-600/80 hover:bg-amber-500 text-white text-xs font-semibold"
+                  onClick={() => setPerfAction('reboot')}
+                  className="py-2 rounded-xl bg-amber-600/80 text-white text-xs font-semibold active:scale-95"
                 >
                   Restart
                 </button>
                 <button
-                  onClick={() => handleServerAction('poweroff')}
-                  className="py-2 rounded-xl bg-red-600/80 hover:bg-red-500 text-white text-xs font-semibold"
+                  onClick={() => setPerfAction('poweroff')}
+                  className="py-2 rounded-xl bg-red-600/80 text-white text-xs font-semibold active:scale-95"
                 >
                   Poweroff
                 </button>
               </div>
+              {perfAction && (
+                <div className="pt-2 space-y-2">
+                  <input
+                    type="password"
+                    value={perfRootPwd}
+                    onChange={(e) => setPerfRootPwd(e.target.value)}
+                    placeholder={`Sandi Root untuk "${perfAction}"...`}
+                    className="w-full px-3 py-1.5 rounded-xl bg-black/30 border border-white/15 text-xs"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      onClick={async () => {
+                        const ok = await handleServerAction(perfAction, perfRootPwd);
+                        setPerfMsg(ok ? `Aksi "${perfAction}" berhasil dikirim.` : 'Sandi Root salah.');
+                        setPerfAction(null);
+                        setPerfRootPwd('');
+                      }}
+                      className="flex-1 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold"
+                    >
+                      Konfirmasi
+                    </button>
+                    <button
+                      onClick={() => {
+                        setPerfAction(null);
+                        setPerfRootPwd('');
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-white/10 text-xs"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
       )}
 
-      {activeTab === 'appmgr' && isAdmin && (
-        <div className={`p-4 rounded-2xl border ${cardClass} space-y-3 animate-fade-up`}>
-          <div className="flex items-center justify-between">
-            <h2 className="text-base font-bold">App Manager (Inline)</h2>
-            <button
-              onClick={() => setSettingsOpen(true)}
-              className="text-xs px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold"
-            >
-              + Scan / Tambah
-            </button>
-          </div>
-          <p className="text-xs opacity-60">
-            Kelola aplikasi yang terdeteksi di server Anda langsung dari tab ini.
-          </p>
-          <div className="space-y-2">
-            {config?.tiles.map((t) => (
-              <div key={t.id} className="flex items-center justify-between p-2.5 rounded-xl bg-black/20 border border-white/10">
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold truncate">{t.name}</div>
-                  <div className="text-[11px] opacity-50 truncate">/p/{t.slug}/ → {t.target_url}</div>
-                </div>
-                <a href={`/p/${t.slug}/`} className="px-2.5 py-1 rounded bg-sky-600 text-white text-xs font-semibold">
-                  Buka
-                </a>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
       {activeTab === 'space3d' && (
-        <Suspense fallback={<div className="p-6 text-center text-xs opacity-60">Memuat Kantor 3D...</div>}>
-          <Office3DView
-            tiles={config?.tiles ?? []}
-            cpuPercent={stats?.cpu_percent ?? 0}
-            ramPercent={stats?.ram_percent ?? 0}
-          />
-        </Suspense>
+        <Office3DView cardClass={cardClass} accentTextClass="text-sky-400" />
       )}
 
-      {/* Bottom Bar (4 Icons, Mobile Only sm:hidden) */}
+      {activeTab === 'settings' && config && (
+        <SettingsTab
+          config={config}
+          systemInfo={systemInfo}
+          isAdmin={isAdmin}
+          cardClass={cardClass}
+          userName={userName}
+          avatarUrl={avatarUrl}
+          themePreset={themePreset}
+          onChangeUserName={(name) => {
+            setUserName(name);
+            localStorage.setItem('bumiayu_user_name', name);
+          }}
+          onChangeAvatarUrl={(url) => {
+            setAvatarUrl(url);
+            localStorage.setItem('bumiayu_avatar', url);
+          }}
+          onSelectTheme={(preset) => {
+            setThemePreset(preset);
+            localStorage.setItem('bumiayu_preset', preset);
+          }}
+          onSaveConfig={handleSaveConfig}
+          onSyncServerApps={handleSyncServerApps}
+          onReplayGuide={() => setGuideOpen(true)}
+          onAdminLogin={handleAdminLogin}
+          onLockAdmin={handleLockAdmin}
+          onServerAction={handleServerAction}
+        />
+      )}
+
+      {/* Permanent Navigation Bar (Visible on Mobile & Desktop) */}
       <nav
-        className={`sm:hidden fixed bottom-0 inset-x-0 z-30 border-t ${
-          darkMode ? 'bg-[#121418]/95 border-white/10' : 'bg-white/95 border-slate-200'
-        } backdrop-blur-md pb-[env(safe-area-inset-bottom)]`}
+        className={`fixed bottom-0 inset-x-0 sm:bottom-4 sm:inset-x-auto sm:left-1/2 sm:-translate-x-1/2 sm:w-full sm:max-w-md sm:rounded-2xl z-30 border-t sm:border ${
+          isLight ? 'bg-white/95 border-slate-200' : 'bg-[#12141a]/95 border-white/10'
+        } backdrop-blur-md pb-[env(safe-area-inset-bottom)] sm:pb-0 shadow-lg`}
       >
         <div className="max-w-md mx-auto flex items-center justify-around h-14 px-2">
           <button
             onClick={() => setActiveTab('home')}
-            className={`flex flex-col items-center gap-0.5 text-[10px] ${activeTab === 'home' ? 'text-sky-400' : 'opacity-60'}`}
+            className={`flex flex-col items-center gap-0.5 text-[10px] transition ${
+              activeTab === 'home' ? 'text-sky-400 font-semibold' : 'opacity-60'
+            }`}
           >
             <LayoutGrid className="w-5 h-5" />
             <span>Home</span>
@@ -455,34 +504,29 @@ export default function App() {
 
           <button
             onClick={() => setActiveTab('perf')}
-            className={`flex flex-col items-center gap-0.5 text-[10px] ${activeTab === 'perf' ? 'text-sky-400' : 'opacity-60'}`}
+            className={`flex flex-col items-center gap-0.5 text-[10px] transition ${
+              activeTab === 'perf' ? 'text-sky-400 font-semibold' : 'opacity-60'
+            }`}
           >
             <Gauge className="w-5 h-5" />
             <span>Performa</span>
           </button>
 
-          {isAdmin ? (
-            <button
-              onClick={() => setActiveTab('appmgr')}
-              className={`flex flex-col items-center gap-0.5 text-[10px] ${activeTab === 'appmgr' ? 'text-sky-400' : 'opacity-60'}`}
-            >
-              <Rocket className="w-5 h-5" />
-              <span>App Mgr</span>
-            </button>
-          ) : (
-            <button
-              onClick={() => setActiveTab('space3d')}
-              className={`flex flex-col items-center gap-0.5 text-[10px] ${activeTab === 'space3d' ? 'text-sky-400' : 'opacity-60'}`}
-            >
-              <Box className="w-5 h-5" />
-              <span>3D</span>
-            </button>
-          )}
+          <button
+            onClick={() => setActiveTab('space3d')}
+            className={`relative flex flex-col items-center gap-0.5 text-[10px] transition ${
+              activeTab === 'space3d' ? 'text-sky-400 font-semibold' : 'opacity-60'
+            }`}
+          >
+            <Box className="w-5 h-5" />
+            <span>3D · Soon</span>
+          </button>
 
           <button
-            id="settings-btn"
-            onClick={() => (isAdmin ? setSettingsOpen(true) : setUserSettingsOpen(true))}
-            className="flex flex-col items-center gap-0.5 text-[10px] opacity-60"
+            onClick={() => setActiveTab('settings')}
+            className={`flex flex-col items-center gap-0.5 text-[10px] transition ${
+              activeTab === 'settings' ? 'text-sky-400 font-semibold' : 'opacity-60'
+            }`}
           >
             <Settings className="w-5 h-5" />
             <span>Pengaturan</span>
@@ -490,119 +534,7 @@ export default function App() {
         </div>
       </nav>
 
-      {/* User Safe Settings Modal + Hidden Admin Login in "Tentang Aplikasi" */}
-      {userSettingsOpen && (
-        <div className="fixed inset-0 z-40 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className={`w-full max-w-md rounded-t-2xl sm:rounded-2xl border p-5 space-y-4 ${cardClass}`}>
-            <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold">Pengaturan Pengguna</h2>
-              <button onClick={() => setUserSettingsOpen(false)} className="text-xs opacity-60">Tutup</button>
-            </div>
-
-            <div className="flex items-center justify-between py-2 border-b border-white/10">
-              <span className="text-sm">Mode Tampilan</span>
-              <button
-                onClick={() => {
-                  const next = !darkMode;
-                  setDarkMode(next);
-                  localStorage.setItem('bumiayu_theme', next ? 'dark' : 'light');
-                }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 text-xs"
-              >
-                {darkMode ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
-                {darkMode ? 'Dark Mode' : 'Light Mode'}
-              </button>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs opacity-70">Nama Tampilan</label>
-              <input
-                type="text"
-                value={userName}
-                onChange={(e) => {
-                  setUserName(e.target.value);
-                  localStorage.setItem('bumiayu_user_name', e.target.value);
-                }}
-                className="w-full px-3 py-2 rounded-lg bg-black/20 border border-white/10 text-sm"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs opacity-70">URL Foto Profil (Kanan Atas)</label>
-              <input
-                type="text"
-                value={avatarUrl}
-                onChange={(e) => {
-                  setAvatarUrl(e.target.value);
-                  localStorage.setItem('bumiayu_avatar', e.target.value);
-                }}
-                placeholder="https://..."
-                className="w-full px-3 py-2 rounded-lg bg-black/20 border border-white/10 text-sm"
-              />
-            </div>
-
-            <div className="pt-2">
-              <button
-                onClick={() => {
-                  setUserSettingsOpen(false);
-                  setGuideOpen(true);
-                }}
-                className="w-full py-2 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold"
-              >
-                Ulangi Panduan (Tutorial)
-              </button>
-            </div>
-
-            {/* Hidden Admin Access inside About Section */}
-            <div className="pt-3 border-t border-white/10">
-              <button
-                onClick={() => setShowAdminLogin((s) => !s)}
-                className="text-xs opacity-50 hover:opacity-100 underline"
-              >
-                Tentang Aplikasi Bumiayu Hall v{systemInfo?.version ?? '0.3.00'}
-              </button>
-
-              {showAdminLogin && (
-                <div className="mt-3 p-3 rounded-xl bg-black/30 border border-white/10 space-y-2">
-                  <div className="text-xs font-semibold">Masuk Panel Admin</div>
-                  <input
-                    type="password"
-                    value={adminPassInput}
-                    onChange={(e) => setAdminPassInput(e.target.value)}
-                    placeholder="Masukkan Sandi Admin..."
-                    className="w-full px-3 py-1.5 rounded bg-black/40 border border-white/15 text-xs"
-                  />
-                  {authError && <div className="text-[11px] text-red-400">{authError}</div>}
-                  <button
-                    onClick={handleAdminLogin}
-                    className="w-full py-1.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold"
-                  >
-                    Login Admin
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
       <OnboardingGuide open={guideOpen} onClose={() => setGuideOpen(false)} />
-
-      {config && isAdmin && (
-        <SettingsModal
-          open={settingsOpen}
-          onClose={() => setSettingsOpen(false)}
-          config={config}
-          systemInfo={systemInfo}
-          onSaveConfig={handleSaveConfig}
-          onReplayGuide={() => setGuideOpen(true)}
-          onSwitchToUserMode={switchToUserMode}
-          onSelectTheme={(preset) => {
-            setThemePreset(preset);
-            localStorage.setItem('bumiayu_preset', preset);
-          }}
-        />
-      )}
     </div>
   );
 }

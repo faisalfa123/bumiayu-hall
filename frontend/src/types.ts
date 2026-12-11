@@ -61,3 +61,35 @@ export interface SystemStats {
   interfaces?: string[];
   top_processes?: ProcessInfo[];
 }
+
+export interface DashboardTile extends TileItem {
+  status?: 'Live' | 'Down';
+}
+
+export interface SystemCapsule {
+  cpu_percent: number;
+  cpu_temp_c?: number | null;
+  ram_percent: number;
+  ram_used_mb: number;
+  ram_total_mb: number;
+  tailscale_ip: string | null;
+  lan_ip: string | null;
+  interfaces: string[];
+  uptime_hours: number;
+  hostname: string;
+  active_port: number;
+  version: string;
+}
+
+export interface MobileDashboardResponse {
+  system_capsule: SystemCapsule;
+  application_tiles: DashboardTile[];
+}
+
+export interface MobilePerformanceResponse {
+  disks: DiskInfo[];
+  top_processes: ProcessInfo[];
+  uptime_hours: number;
+  os_name: string;
+  hostname: string;
+}

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.00] - 2026-12-11
+### Changed & Added
+- **Refined Top Bar & Surface UI**: Logo + nama server/user & indikator jaringan seimbang di kiri, avatar rapi di kanan, dan kartu aplikasi bergaya netral gelap dengan 1 warna aksen harmonis.
+- **Navigasi Permanen & Halaman Pengaturan Penuh**: Bottom navigation bar selalu tampil di mobile maupun desktop; tab **Pengaturan** menjadi halaman penuh (bukan popup) dengan pola **Unlock-to-Manage** untuk akses Admin.
+- **Deteksi Layanan Nyata (Tanpa Dummy/Template)**: Menghapus daftar port tebakan palsu (AdGuard, Portainer, Jellyfin, Cockpit) dan menggantinya dengan pembacaan port aktif (`ss -tlnH` + `<title>` HTML) serta endpoint `POST /api/discover/sync`.
+- **Peta 3D Dinonaktifkan Sementara**: Mengganti Three.js dengan halaman ringan **Coming Soon** sehingga ukuran bundle jauh lebih kecil dan responsif di ARM64.
+- **Bantuan & Tutorial Interaktif**: Panduan cara pakai lengkap dan tombol **Mulai Tutorial Langkah Demi Langkah** tersedia langsung di halaman Pengaturan untuk semua pengguna.
+
 ## [0.3.00] - 2026-11-26
 ### Added
 - **Smart-Hub Mobile UI**: Greeting + User Avatar di kanan atas, kartu **Cuaca Hari Ini** & **Load Sistem (%)**, serta 4-ikon Bottom Bar (`Home`, `Performa`, `3D` / `App Mgr`, `Pengaturan`).

@@ -76,6 +76,6 @@ mod tests {
         let yaml = serde_yaml::to_string(&cfg).expect("serialize");
         let parsed: AppConfig = serde_yaml::from_str(&yaml).expect("deserialize");
         assert_eq!(parsed.title, "Bumiayu Hall");
-        assert!(!parsed.tiles.is_empty());
+        assert!(parsed.tiles.is_empty());
     }
 }

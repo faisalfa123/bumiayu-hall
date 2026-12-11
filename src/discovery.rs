@@ -1,6 +1,6 @@
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use std::net::TcpStream;
+use std::collections::BTreeSet;
 use std::process::Command;
 use std::time::Duration;
 use sysinfo::{Disks, Networks, System};
@@ -221,7 +221,7 @@ pub async fn discover_all_apps(
         }
     }
 
-    let local = discover_local_apps(active_port);
+    let local = discover_real_local_services(client, active_port).await;
     for l in local {
         if !apps.iter().any(|a| a.port == l.port) {
             apps.push(l);
@@ -230,37 +230,73 @@ pub async fn discover_all_apps(
     apps
 }
 
-pub fn discover_local_apps(active_port: u16) -> Vec<DiscoveredApp> {
-    let known_ports: Vec<(u16, &str, &str, &str)> = vec![
-        (3000, "Mastermind / Grafana", "mastermind", "brain"),
-        (3001, "AdGuard Home", "adguard", "shield"),
-        (5000, "Mastermind API / Flask", "mastermind-api", "cpu"),
-        (8000, "Mastermind / Portainer Agent", "mastermind-8000", "terminal"),
-        (8080, "Mastermind / Web Service", "app-8080", "globe"),
-        (8096, "Jellyfin", "jellyfin", "film"),
-        (8123, "Home Assistant", "homeassistant", "home"),
-        (9000, "Portainer", "portainer", "box"),
-        (9090, "Cockpit / Prometheus", "cockpit", "activity"),
-    ];
+fn extract_html_title(body: &str) -> Option<String> {
+    let lower = body.to_lowercase();
+    let start = lower.find("<title>")? + 7;
+    let end = lower[start..].find("</title>")? + start;
+    let title = body[start..end].trim();
+    if title.is_empty() {
+        return None;
+    }
+    let truncated: String = title.chars().take(32).collect();
+    Some(truncated)
+}
 
-    let mut apps = Vec::new();
-    for (port, name, slug, icon) in known_ports {
-        if port == active_port {
+fn parse_listening_ports(active_port: u16) -> Vec<u16> {
+    let Ok(out) = Command::new("ss").args(["-tlnH"]).output() else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut ports = BTreeSet::new();
+    for line in text.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 4 {
             continue;
         }
-        let addr = format!("127.0.0.1:{}", port);
-        if let Ok(sock) = addr.parse() {
-            if TcpStream::connect_timeout(&sock, Duration::from_millis(80)).is_ok() {
-                apps.push(DiscoveredApp {
-                    name: name.to_string(),
-                    slug: slug.to_string(),
-                    port,
-                    target_url: format!("http://127.0.0.1:{}", port),
-                    icon: icon.to_string(),
-                    source: "Local Port Scan".to_string(),
-                });
-            }
+        let local_addr = cols[3];
+        let Some(port_str) = local_addr.rsplit(':').next() else {
+            continue;
+        };
+        let Ok(port) = port_str.parse::<u16>() else {
+            continue;
+        };
+        if port == active_port || port == 22 || port == 53 || port >= 32768 {
+            continue;
         }
+        ports.insert(port);
+    }
+    ports.into_iter().take(15).collect()
+}
+
+pub async fn discover_real_local_services(
+    client: &Client,
+    active_port: u16,
+) -> Vec<DiscoveredApp> {
+    let ports = parse_listening_ports(active_port);
+    let mut apps = Vec::new();
+    for port in ports {
+        let target_url = format!("http://127.0.0.1:{}", port);
+        let Ok(resp) = client
+            .get(&target_url)
+            .timeout(Duration::from_millis(400))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        let body = resp.text().await.unwrap_or_default();
+        let name = extract_html_title(&body).unwrap_or_else(|| format!("Web App :{}", port));
+        apps.push(DiscoveredApp {
+            name,
+            slug: format!("app-{}", port),
+            port,
+            target_url,
+            icon: "globe".to_string(),
+            source: "Server Lokal".to_string(),
+        });
     }
     apps
 }
