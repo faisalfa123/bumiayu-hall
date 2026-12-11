@@ -90,30 +90,55 @@ async fn proxy_inner(
 
     let mut proxy_req = state.http_client.request(method, &target_url).body(body_bytes);
     for (k, v) in headers.iter() {
-        if k.as_str().eq_ignore_ascii_case("host") {
+        if k.as_str().eq_ignore_ascii_case("host")
+            || k.as_str().eq_ignore_ascii_case("accept-encoding")
+        {
             continue;
         }
         proxy_req = proxy_req.header(k, v);
     }
+    proxy_req = proxy_req.header("accept-encoding", "identity");
 
     match proxy_req.send().await {
         Ok(resp) => {
             let status = resp.status();
+            let is_html = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .map(|ct| ct.to_lowercase().contains("text/html"))
+                .unwrap_or(false);
+            let is_encoded = resp.headers().contains_key("content-encoding");
+            let should_rewrite_html = is_html && !is_encoded;
+
             let mut out_headers = HeaderMap::new();
             for (k, v) in resp.headers().iter() {
-                if k.as_str().eq_ignore_ascii_case("transfer-encoding")
-                    || k.as_str().eq_ignore_ascii_case("x-frame-options")
-                    || k.as_str().eq_ignore_ascii_case("content-security-policy")
+                let key_lower = k.as_str().to_ascii_lowercase();
+                if key_lower == "transfer-encoding"
+                    || key_lower == "x-frame-options"
+                    || key_lower == "content-security-policy"
+                    || (should_rewrite_html && key_lower == "content-length")
                 {
                     continue;
                 }
-                if k.as_str().eq_ignore_ascii_case("location") {
+                if key_lower == "location" {
                     if let Ok(loc) = v.to_str() {
-                        if loc.starts_with('/') && !loc.starts_with(&format!("/p/{}", slug)) {
-                            if let Ok(rewritten) = HeaderValue::from_str(&format!("/p/{}{}", slug, loc)) {
-                                out_headers.insert(k.clone(), rewritten);
-                                continue;
+                        let prefix = format!("/p/{}", slug);
+                        let rewritten_loc = if loc.starts_with(&target_base) {
+                            let remainder = &loc[target_base.len()..];
+                            if remainder.is_empty() {
+                                format!("{}/", prefix)
+                            } else {
+                                format!("{}{}", prefix, remainder)
                             }
+                        } else if loc.starts_with('/') && !loc.starts_with(&prefix) {
+                            format!("{}{}", prefix, loc)
+                        } else {
+                            loc.to_string()
+                        };
+                        if let Ok(rewritten) = HeaderValue::from_str(&rewritten_loc) {
+                            out_headers.insert(k.clone(), rewritten);
+                            continue;
                         }
                     }
                 }
@@ -123,6 +148,23 @@ async fn proxy_inner(
             }
 
             let bytes = resp.bytes().await.unwrap_or_default();
+            if should_rewrite_html {
+                if let Ok(html) = std::str::from_utf8(&bytes) {
+                    let prefix = format!("/p/{}/", slug);
+                    let mut rewritten = html
+                        .replace("href=\"/", &format!("href=\"{}", prefix))
+                        .replace("src=\"/", &format!("src=\"{}", prefix))
+                        .replace("action=\"/", &format!("action=\"{}", prefix))
+                        .replace("href='/", &format!("href='{}", prefix))
+                        .replace("src='/", &format!("src='{}", prefix));
+                    if !rewritten.to_lowercase().contains("<base ") {
+                        if let Some(pos) = rewritten.to_lowercase().find("<head>") {
+                            rewritten.insert_str(pos + 6, &format!("<base href=\"{}\">", prefix));
+                        }
+                    }
+                    return (status, out_headers, Body::from(rewritten)).into_response();
+                }
+            }
             (status, out_headers, Body::from(bytes)).into_response()
         }
         Err(err) => (

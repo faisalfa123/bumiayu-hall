@@ -170,7 +170,7 @@ export default function App() {
   return (
     <div className={`min-h-screen ${bgClass} px-4 pt-4 pb-24 max-w-md mx-auto transition-colors`}>
       {/* Balanced Top Bar */}
-      <header className="flex items-center justify-between gap-3 pb-4">
+      <header id="topbar-area" className="flex items-center justify-between gap-3 pb-4">
         <div className="flex items-center gap-3 min-w-0">
           <div
             className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
@@ -216,7 +216,7 @@ export default function App() {
       {activeTab === 'home' && (
         <div className="space-y-4">
           {/* System Status Capsule Bar */}
-          <div className="flex overflow-x-auto space-x-2.5 scrollbar-none pb-1">
+          <div id="capsule-bar-area" className="flex overflow-x-auto space-x-2.5 scrollbar-none pb-1">
             <div className={`rounded-xl p-3 border min-w-[144px] shrink-0 ${cardClass}`}>
               <div className="text-[10px] uppercase tracking-wider opacity-55">CPU</div>
               <div className="flex items-baseline justify-between mt-1">
@@ -284,7 +284,7 @@ export default function App() {
           </div>
 
           {/* App Grid */}
-          <div className="space-y-2.5">
+          <div id="app-grid-area" className="space-y-2.5">
             <div className="flex items-center justify-between text-xs font-semibold opacity-65">
               <span>Aplikasi ({filteredTiles.length})</span>
             </div>
@@ -327,7 +327,7 @@ export default function App() {
       )}
 
       {activeTab === 'perf' && (
-        <div className="space-y-3 animate-fade-up">
+        <div id="perf-content-area" className="space-y-3 animate-fade-up">
           <h2 className="text-base font-bold">Performa Server</h2>
 
           {perfMsg && (
@@ -536,7 +536,11 @@ export default function App() {
         </div>
       </nav>
 
-      <OnboardingGuide open={guideOpen} onClose={() => setGuideOpen(false)} />
+      <OnboardingGuide
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        onNavigateTab={setActiveTab}
+      />
     </div>
   );
 }

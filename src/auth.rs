@@ -8,10 +8,30 @@ use std::fs;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecurityQA {
+    pub question: String,
+    pub answer_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecretsConfig {
     pub admin_hash: String,
     pub root_hash: String,
     pub admin_session_token: String,
+    #[serde(default)]
+    pub security_questions: Vec<SecurityQA>,
+}
+
+pub fn normalize_answer(answer: &str) -> String {
+    answer.trim().to_lowercase()
+}
+
+pub fn default_security_prompts() -> Vec<String> {
+    vec![
+        "Di mana rumah tinggal ibu Anda?".to_string(),
+        "Apa hobi favorit Anda?".to_string(),
+        "Apa makanan kesukaan Anda?".to_string(),
+    ]
 }
 
 pub fn hash_password(password: &str) -> Result<String, String> {
@@ -48,6 +68,7 @@ pub fn load_or_create_secrets(path: &str) -> SecretsConfig {
         admin_hash: hash_password("admin123").unwrap_or_default(),
         root_hash: hash_password("root123").unwrap_or_default(),
         admin_session_token: generate_token(),
+        security_questions: Vec::new(),
     };
     if let Ok(json) = serde_json::to_string_pretty(&default_sec) {
         let _ = fs::write(path, json);

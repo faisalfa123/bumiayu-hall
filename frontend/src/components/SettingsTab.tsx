@@ -93,6 +93,38 @@ export function SettingsTab({
   const [curPwd, setCurPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
 
+  // 3-Question Admin Password Reset
+  const [showResetBox, setShowResetBox] = useState(false);
+  const [recoveryConfigured, setRecoveryConfigured] = useState(false);
+  const [recoveryQuestions, setRecoveryQuestions] = useState<string[]>([
+    'Di mana rumah tinggal ibu Anda?',
+    'Apa hobi favorit Anda?',
+    'Apa makanan kesukaan Anda?',
+  ]);
+  const [recoveryAnswers, setRecoveryAnswers] = useState<[string, string, string]>(['', '', '']);
+  const [resetNewPwd, setResetNewPwd] = useState('');
+  const [resetMsg, setResetMsg] = useState('');
+
+  const [setupQuestions, setSetupQuestions] = useState<[string, string, string]>([
+    'Di mana rumah tinggal ibu Anda?',
+    'Apa hobi favorit Anda?',
+    'Apa makanan kesukaan Anda?',
+  ]);
+  const [setupAnswers, setSetupAnswers] = useState<[string, string, string]>(['', '', '']);
+
+  useEffect(() => {
+    fetch('/api/auth/recovery-questions')
+      .then((r) => r.json())
+      .then((data) => {
+        setRecoveryConfigured(Boolean(data.configured));
+        if (Array.isArray(data.questions) && data.questions.length === 3) {
+          setRecoveryQuestions(data.questions);
+          setSetupQuestions([data.questions[0], data.questions[1], data.questions[2]]);
+        }
+      })
+      .catch(() => {});
+  }, [isAdmin]);
+
   useEffect(() => {
     if (isAdmin && showYaml) {
       fetch('/api/config/yaml')
@@ -295,7 +327,7 @@ export function SettingsTab({
       </section>
 
       {/* Section 3: Akses Administrator (Unlock-to-Manage) */}
-      <section className={`p-4 rounded-2xl border space-y-4 ${cardClass}`}>
+      <section id="settings-admin-area" className={`p-4 rounded-2xl border space-y-4 ${cardClass}`}>
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider opacity-60">
             {isAdmin ? <Unlock className="w-3.5 h-3.5 text-emerald-400" /> : <Lock className="w-3.5 h-3.5" />}
@@ -312,27 +344,109 @@ export function SettingsTab({
         </div>
 
         {!isAdmin ? (
-          <form onSubmit={handleUnlock} className="space-y-2.5">
-            <p className="text-xs opacity-65">
-              Masukkan sandi Admin untuk mengelola daftar aplikasi, sinkronisasi server, dan kontrol sistem.
-            </p>
-            <div className="flex gap-2">
-              <input
-                type="password"
-                value={adminPassword}
-                onChange={(e) => setAdminPassword(e.target.value)}
-                placeholder="Sandi Admin..."
-                className="flex-1 px-3 py-2 rounded-xl bg-black/20 border border-white/10 text-xs focus:outline-none focus:border-sky-500"
-              />
+          <div className="space-y-3">
+            <form onSubmit={handleUnlock} className="space-y-2.5">
+              <p className="text-xs opacity-65">
+                Masukkan sandi Admin untuk mengelola daftar aplikasi, sinkronisasi server, dan kontrol sistem.
+              </p>
+              <div className="flex gap-2">
+                <input
+                  type="password"
+                  value={adminPassword}
+                  onChange={(e) => setAdminPassword(e.target.value)}
+                  placeholder="Sandi Admin..."
+                  className="flex-1 px-3 py-2 rounded-xl bg-black/20 border border-white/10 text-xs focus:outline-none focus:border-sky-500"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-semibold active:scale-95 transition flex items-center gap-1.5"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" /> Buka Kunci
+                </button>
+              </div>
+              {loginError && <p className="text-[11px] text-red-400">{loginError}</p>}
+            </form>
+
+            <div className="pt-2 border-t border-white/10">
               <button
-                type="submit"
-                className="px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-semibold active:scale-95 transition flex items-center gap-1.5"
+                type="button"
+                onClick={() => {
+                  setShowResetBox((s) => !s);
+                  setResetMsg('');
+                }}
+                className="text-[11px] text-sky-400 hover:underline font-medium"
               >
-                <ShieldCheck className="w-3.5 h-3.5" /> Buka Kunci
+                Lupa Sandi? Reset dengan 3 Pertanyaan Verifikasi
               </button>
+
+              {showResetBox && (
+                <div className="mt-3 p-3 rounded-xl bg-black/25 border border-white/10 space-y-2.5">
+                  {!recoveryConfigured ? (
+                    <p className="text-[11px] opacity-70 leading-relaxed">
+                      3 pertanyaan verifikasi belum diatur oleh Admin. Jika ini instalasi baru,
+                      gunakan sandi default <code className="px-1 py-0.5 rounded bg-white/10">admin123</code> lalu
+                      atur 3 pertanyaan keamanan di dalam panel Admin.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="text-xs font-semibold">Jawab Semua 3 Pertanyaan Verifikasi</div>
+                      {recoveryQuestions.map((q, idx) => (
+                        <div key={idx} className="space-y-1">
+                          <label className="block text-[11px] opacity-75">
+                            {idx + 1}. {q}
+                          </label>
+                          <input
+                            type="text"
+                            value={recoveryAnswers[idx]}
+                            onChange={(e) => {
+                              const next: [string, string, string] = [...recoveryAnswers] as [string, string, string];
+                              next[idx] = e.target.value;
+                              setRecoveryAnswers(next);
+                            }}
+                            placeholder="Jawaban Anda..."
+                            className="w-full px-3 py-1.5 rounded-xl bg-black/30 border border-white/10 text-xs"
+                          />
+                        </div>
+                      ))}
+                      <input
+                        type="password"
+                        value={resetNewPwd}
+                        onChange={(e) => setResetNewPwd(e.target.value)}
+                        placeholder="Sandi Admin baru (min. 4 karakter)"
+                        className="w-full px-3 py-1.5 rounded-xl bg-black/30 border border-white/10 text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setResetMsg('');
+                          const res = await fetch('/api/auth/reset-admin', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              answers: recoveryAnswers,
+                              new_password: resetNewPwd,
+                            }),
+                          });
+                          const data = await res.json();
+                          if (res.ok && data.ok) {
+                            setResetMsg('Sandi Admin berhasil direset! Silakan login dengan sandi baru.');
+                            setRecoveryAnswers(['', '', '']);
+                            setResetNewPwd('');
+                          } else {
+                            setResetMsg(data.error || 'Gagal mereset sandi.');
+                          }
+                        }}
+                        className="w-full py-2 rounded-xl bg-amber-600 text-white text-xs font-semibold active:scale-95"
+                      >
+                        Reset Sandi Admin
+                      </button>
+                      {resetMsg && <p className="text-[11px] text-amber-300">{resetMsg}</p>}
+                    </>
+                  )}
+                </div>
+              )}
             </div>
-            {loginError && <p className="text-[11px] text-red-400">{loginError}</p>}
-          </form>
+          </div>
         ) : (
           <div className="space-y-4">
             {/* Koneksi Mastermind v2 */}
@@ -632,6 +746,69 @@ export function SettingsTab({
                 className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold"
               >
                 Simpan Sandi Baru
+              </button>
+            </div>
+
+            {/* Atur 3 Pertanyaan Verifikasi (Reset Sandi Admin) */}
+            <div className="space-y-2.5 pt-2 border-t border-white/10">
+              <div className="text-xs font-semibold">
+                Atur 3 Pertanyaan Verifikasi (Reset Sandi Admin)
+              </div>
+              <p className="text-[11px] opacity-60">
+                Ketiganya wajib dijawab benar jika suatu saat Anda lupa sandi Admin.
+              </p>
+              {[0, 1, 2].map((idx) => (
+                <div key={idx} className="space-y-1">
+                  <input
+                    type="text"
+                    value={setupQuestions[idx]}
+                    onChange={(e) => {
+                      const next: [string, string, string] = [...setupQuestions] as [string, string, string];
+                      next[idx] = e.target.value;
+                      setSetupQuestions(next);
+                    }}
+                    placeholder={`Pertanyaan ${idx + 1}`}
+                    className="w-full px-3 py-1.5 rounded-xl bg-black/20 border border-white/10 text-xs"
+                  />
+                  <input
+                    type="text"
+                    value={setupAnswers[idx]}
+                    onChange={(e) => {
+                      const next: [string, string, string] = [...setupAnswers] as [string, string, string];
+                      next[idx] = e.target.value;
+                      setSetupAnswers(next);
+                    }}
+                    placeholder={`Jawaban mudah diingat #${idx + 1}`}
+                    className="w-full px-3 py-1.5 rounded-xl bg-black/30 border border-white/10 text-xs"
+                  />
+                </div>
+              ))}
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await fetch('/api/auth/recovery-setup', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      admin_token: adminToken || '',
+                      items: [0, 1, 2].map((i) => ({
+                        question: setupQuestions[i],
+                        answer: setupAnswers[i],
+                      })),
+                    }),
+                  });
+                  if (res.ok) {
+                    setRecoveryConfigured(true);
+                    setRecoveryQuestions([...setupQuestions]);
+                    setSetupAnswers(['', '', '']);
+                    flash('3 pertanyaan verifikasi berhasil disimpan.');
+                  } else {
+                    flash(await res.text());
+                  }
+                }}
+                className="px-3 py-1.5 rounded-xl bg-sky-600 text-white text-xs font-semibold active:scale-95"
+              >
+                Simpan 3 Pertanyaan
               </button>
             </div>
 

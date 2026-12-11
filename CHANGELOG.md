@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.00] - 2026-12-11
+### Fixed & Added
+- **Fix Seamless Reverse Proxy (`/p/<slug>/`)**: Menambahkan route `/p/:slug/` yang sebelumnya jatuh ke fallback `index.html`, dukungan HTTPS self-signed lokal, serta HTML `<base>` / `href` / `src` / `Location` rewriting agar aplikasi tujuan benar-benar terbuka ke port targetnya.
+- **Reset Sandi Admin (3 Pertanyaan Verifikasi)**: Admin dapat mengatur 3 pertanyaan mudah diingat (terenkripsi Argon2) di Pengaturan dan mereset sandi Admin jika lupa dengan menjawab ketiganya benar.
+- **Tutorial Interaktif dengan Spotlight & Garis Panah**: Tutorial otomatis berpindah ke tab yang sedang dijelaskan (`Home`, `Performa`, `Pengaturan`), menyorot kotak bagian aslinya, dan menarik garis panah penunjuk ke elemen target.
+
 ## [0.8.00] - 2026-12-11
 ### Changed & Added
 - **Integrasi Mastermind v2 + Refined UI/UX Overhaul**: Menggabungkan autentikasi Bridge Token (`X-Bumiayu-Bridge-Token`), manifest sync, SSE status, dan kontrol service Mastermind v2 ke dalam antarmuka baru.

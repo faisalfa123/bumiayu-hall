@@ -23,7 +23,10 @@ use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
 
-use auth::{generate_token, load_or_create_secrets, verify_password};
+use auth::{
+    default_security_prompts, generate_token, hash_password, load_or_create_secrets,
+    normalize_answer, verify_password, SecurityQA,
+};
 use config::{load_or_create_config, save_config, AppConfig};
 use discovery::{
     control_mastermind_service, discover_all_apps, fetch_mastermind_manifest, gather_system_info,
@@ -68,6 +71,7 @@ async fn main() {
     tracing::info!("Bumiayu Hall v{} listening on http://0.0.0.0:{}", version, active_port);
 
     let http_client = Client::builder()
+        .danger_accept_invalid_certs(true)
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("reqwest client");
@@ -113,11 +117,15 @@ async fn main() {
         .route("/api/auth/admin", post(admin_login_handler))
         .route("/api/auth/root", post(root_verify_handler))
         .route("/api/auth/change-password", post(change_password_handler))
+        .route("/api/auth/recovery-questions", get(recovery_questions_handler))
+        .route("/api/auth/recovery-setup", post(recovery_setup_handler))
+        .route("/api/auth/reset-admin", post(reset_admin_handler))
         .route("/api/service/toggle", post(service_toggle_handler))
         .route("/api/server/action", post(server_action_handler))
         .route("/api/config", get(get_config_handler).put(update_config_handler))
         .route("/api/config/yaml", get(get_yaml_handler).put(update_yaml_handler))
         .route("/p/:slug", any(proxy_root_handler))
+        .route("/p/:slug/", any(proxy_root_handler))
         .route("/p/:slug/*rest", any(proxy_handler))
         .fallback(static_handler)
         .layer(CorsLayer::permissive())
@@ -317,6 +325,128 @@ async fn root_verify_handler(
     } else {
         (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "error": "Sandi Root salah" }))).into_response()
     }
+}
+
+#[derive(Deserialize)]
+struct RecoveryQAInput {
+    question: String,
+    answer: String,
+}
+
+#[derive(Deserialize)]
+struct RecoverySetupPayload {
+    admin_token: String,
+    items: Vec<RecoveryQAInput>,
+}
+
+#[derive(Deserialize)]
+struct ResetAdminPayload {
+    answers: [String; 3],
+    new_password: String,
+}
+
+async fn recovery_questions_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let sec = state.secrets.read().await;
+    let configured = sec.security_questions.len() == 3;
+    let questions: Vec<String> = if configured {
+        sec.security_questions
+            .iter()
+            .map(|qa| qa.question.clone())
+            .collect()
+    } else {
+        default_security_prompts()
+    };
+    Json(serde_json::json!({
+        "configured": configured,
+        "questions": questions
+    }))
+}
+
+async fn recovery_setup_handler(
+    State(state): State<AppState>,
+    Json(payload): Json<RecoverySetupPayload>,
+) -> impl IntoResponse {
+    let mut sec = state.secrets.write().await;
+    if payload.admin_token != sec.admin_session_token {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    if payload.items.len() != 3
+        || payload
+            .items
+            .iter()
+            .any(|i| i.question.trim().is_empty() || i.answer.trim().is_empty())
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Harus mengisi tepat 3 pertanyaan dan 3 jawaban yang tidak kosong",
+        )
+            .into_response();
+    }
+    let mut qas = Vec::with_capacity(3);
+    for item in payload.items {
+        let Ok(answer_hash) = hash_password(&normalize_answer(&item.answer)) else {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Gagal mengenkripsi jawaban")
+                .into_response();
+        };
+        qas.push(SecurityQA {
+            question: item.question.trim().to_string(),
+            answer_hash,
+        });
+    }
+    sec.security_questions = qas;
+    if let Ok(json) = serde_json::to_string_pretty(&*sec) {
+        let _ = std::fs::write("secrets.json", json);
+    }
+    Json(serde_json::json!({ "ok": true, "message": "3 pertanyaan verifikasi berhasil disimpan" }))
+        .into_response()
+}
+
+async fn reset_admin_handler(
+    State(state): State<AppState>,
+    Json(payload): Json<ResetAdminPayload>,
+) -> impl IntoResponse {
+    let mut sec = state.secrets.write().await;
+    if sec.security_questions.len() != 3 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Pertanyaan verifikasi belum diatur oleh Admin" })),
+        )
+            .into_response();
+    }
+    if payload.new_password.trim().len() < 4 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Sandi baru minimal 4 karakter" })),
+        )
+            .into_response();
+    }
+    let all_match = sec
+        .security_questions
+        .iter()
+        .zip(payload.answers.iter())
+        .all(|(qa, ans)| verify_password(&normalize_answer(ans), &qa.answer_hash));
+
+    if !all_match {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "error": "Jawaban verifikasi tidak cocok" })),
+        )
+            .into_response();
+    }
+    let Ok(new_hash) = hash_password(payload.new_password.trim()) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": "Gagal mengenkripsi sandi" })),
+        )
+            .into_response();
+    };
+    sec.admin_hash = new_hash;
+    sec.admin_session_token = generate_token();
+    if let Ok(json) = serde_json::to_string_pretty(&*sec) {
+        let _ = std::fs::write("secrets.json", json);
+    }
+    Json(serde_json::json!({ "ok": true, "message": "Sandi Admin berhasil direset" }))
+        .into_response()
 }
 
 async fn sync_mastermind_once(state: &AppState) {
