@@ -5,8 +5,8 @@ mod icons;
 mod proxy;
 
 use axum::{
-    extract::{Path, State},
-    http::{header, StatusCode, Uri},
+    extract::{Path, Request, State},
+    http::{header, Method, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Json,
@@ -865,18 +865,23 @@ async fn update_yaml_handler(
     }
 }
 
-async fn static_handler(uri: Uri) -> impl IntoResponse {
-    let path = uri.path().trim_start_matches('/');
-    let file_path = if path.is_empty() { "index.html" } else { path };
+async fn static_handler(State(state): State<AppState>, req: Request) -> impl IntoResponse {
+    let path = req.uri().path().trim_start_matches('/').to_string();
+    let file_path = if path.is_empty() { "index.html" } else { path.as_str() };
 
-    match Assets::get(file_path) {
-        Some(content) => {
+    if matches!(*req.method(), Method::GET | Method::HEAD) {
+        if let Some(content) = Assets::get(file_path) {
             let mime = mime_guess::from_path(file_path).first_or_octet_stream();
-            ([(header::CONTENT_TYPE, mime.as_ref())], content.data).into_response()
+            return ([(header::CONTENT_TYPE, mime.as_ref())], content.data).into_response();
         }
-        None => match Assets::get("index.html") {
-            Some(content) => ([(header::CONTENT_TYPE, "text/html")], content.data).into_response(),
-            None => (StatusCode::NOT_FOUND, "Frontend not built yet").into_response(),
-        },
+    }
+
+    if let Some(resp) = proxy::proxy_referer_fallback(state, req).await {
+        return resp;
+    }
+
+    match Assets::get("index.html") {
+        Some(content) => ([(header::CONTENT_TYPE, "text/html")], content.data).into_response(),
+        None => (StatusCode::NOT_FOUND, "Frontend not built yet").into_response(),
     }
 }

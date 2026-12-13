@@ -52,6 +52,57 @@ pub async fn proxy_root_handler(
     proxy_inner(state, slug, None, req).await
 }
 
+/// Extracts `<slug>` from a `Referer` header pointing at `.../p/<slug>/...`.
+pub fn extract_referer_slug(referer: &str) -> Option<String> {
+    let idx = referer.find("/p/")?;
+    let rest = &referer[idx + 3..];
+    let slug = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if slug.is_empty() {
+        None
+    } else {
+        Some(slug.to_string())
+    }
+}
+
+/// Injects a lightweight JS shim right after `<head>` to rewrite root-relative `fetch`, `XHR`, and `WebSocket` URLs.
+pub fn inject_html_shim(html: &str, prefix: &str) -> String {
+    let p = prefix.trim_end_matches('/');
+    let shim = format!(
+        r#"<script>(function(){{var P={p:?};function rw(u){{if(typeof u==='string'&&u.startsWith('/')&&!u.startsWith('//')&&!u.startsWith(P+'/')&&u!==P)return P+u;return u;}}var f=window.fetch;if(f){{window.fetch=function(i,n){{if(typeof i==='string')i=rw(i);else if(i&&typeof i.url==='string'){{try{{var u=new URL(i.url,location.href);if(u.origin===location.origin&&u.pathname.startsWith('/')&&!u.pathname.startsWith(P+'/'))i=new Request(P+u.pathname+u.search,i);}}catch(e){{}}}}return f.call(this,i,n);}};}}var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(){{var a=Array.prototype.slice.call(arguments);a[1]=rw(a[1]);return xo.apply(this,a);}};var WS=window.WebSocket;if(WS){{window.WebSocket=function(u,pr){{if(typeof u==='string'){{try{{var x=new URL(u,location.href);if(x.host===location.host&&x.pathname.startsWith('/')&&!x.pathname.startsWith(P+'/')){{x.pathname=P+x.pathname;u=x.toString();}}}}catch(e){{u=rw(u);}}}}return pr!==undefined?new WS(u,pr):new WS(u);}};window.WebSocket.prototype=WS.prototype;window.WebSocket.CONNECTING=WS.CONNECTING;window.WebSocket.OPEN=WS.OPEN;window.WebSocket.CLOSING=WS.CLOSING;window.WebSocket.CLOSED=WS.CLOSED;}}}})();</script>"#
+    );
+    let lower = html.to_ascii_lowercase();
+    if let Some(pos) = lower.find("<head") {
+        if let Some(close) = lower[pos..].find('>') {
+            let insert_at = pos + close + 1;
+            let mut out = String::with_capacity(html.len() + shim.len());
+            out.push_str(&html[..insert_at]);
+            out.push_str(&shim);
+            out.push_str(&html[insert_at..]);
+            return out;
+        }
+    }
+    format!("{shim}{html}")
+}
+
+/// Referer-based fallback proxy for root-relative requests (`/api/v1/tracks`, etc.) triggered by proxied apps.
+pub async fn proxy_referer_fallback(state: AppState, req: Request) -> Option<Response> {
+    let referer = req
+        .headers()
+        .get("referer")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())?;
+    let slug = extract_referer_slug(&referer)?;
+    let exists = {
+        let cfg = state.config.read().await;
+        cfg.tiles.iter().any(|t| t.slug == slug)
+    };
+    if !exists {
+        return None;
+    }
+    let rest = req.uri().path().trim_start_matches('/').to_string();
+    Some(proxy_inner(state, slug, Some(rest), req).await)
+}
+
 async fn proxy_inner(
     state: AppState,
     slug: String,
@@ -148,30 +199,64 @@ async fn proxy_inner(
                 }
             }
 
-            let bytes = resp.bytes().await.unwrap_or_default();
             if should_rewrite_html {
+                let bytes = resp.bytes().await.unwrap_or_default();
                 if let Ok(html) = std::str::from_utf8(&bytes) {
-                    let prefix = format!("/p/{}/", slug);
+                    let prefix_slash = format!("/p/{}/", slug);
+                    let prefix_base = format!("/p/{}", slug);
                     let mut rewritten = html
-                        .replace("href=\"/", &format!("href=\"{}", prefix))
-                        .replace("src=\"/", &format!("src=\"{}", prefix))
-                        .replace("action=\"/", &format!("action=\"{}", prefix))
-                        .replace("href='/", &format!("href='{}", prefix))
-                        .replace("src='/", &format!("src='{}", prefix));
+                        .replace("href=\"/", &format!("href=\"{}", prefix_slash))
+                        .replace("src=\"/", &format!("src=\"{}", prefix_slash))
+                        .replace("action=\"/", &format!("action=\"{}", prefix_slash))
+                        .replace("href='/", &format!("href='{}", prefix_slash))
+                        .replace("src='/", &format!("src='{}", prefix_slash));
                     if !rewritten.to_lowercase().contains("<base ") {
                         if let Some(pos) = rewritten.to_lowercase().find("<head>") {
-                            rewritten.insert_str(pos + 6, &format!("<base href=\"{}\">", prefix));
+                            rewritten.insert_str(pos + 6, &format!("<base href=\"{}\">", prefix_slash));
                         }
                     }
+                    rewritten = inject_html_shim(&rewritten, &prefix_base);
                     return (status, out_headers, Body::from(rewritten)).into_response();
                 }
+                return (status, out_headers, Body::from(bytes)).into_response();
             }
-            (status, out_headers, Body::from(bytes)).into_response()
+
+            // Stream non-HTML responses (audio/video/JSON/Range 206) without buffering full body in RAM
+            let stream = resp.bytes_stream();
+            (status, out_headers, Body::from_stream(stream)).into_response()
         }
         Err(err) => (
             StatusCode::BAD_GATEWAY,
             format!("Failed to reach {}: {}", target_url, err),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_inject_html_shim() {
+        let html = "<!doctype html><html><head><title>Senandung</title></head><body></body></html>";
+        let out = inject_html_shim(html, "/p/app-8989");
+        assert!(out.contains("<head><script>"));
+        assert!(out.contains("\"/p/app-8989\""));
+        assert!(out.contains("window.fetch"));
+        assert!(out.contains("XMLHttpRequest.prototype.open"));
+        assert!(out.contains("window.WebSocket"));
+    }
+
+    #[test]
+    fn test_extract_referer_slug() {
+        assert_eq!(
+            extract_referer_slug("http://100.79.122.76:1001/p/app-8989/"),
+            Some("app-8989".into())
+        );
+        assert_eq!(
+            extract_referer_slug("http://100.79.122.76:1001/"),
+            None
+        );
     }
 }
