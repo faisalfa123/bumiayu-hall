@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bumiayu-hall-v2';
+const CACHE_NAME = 'bumiayu-hall-v3';
 
 const PRECACHE_URLS = [
   '/',
@@ -8,6 +8,9 @@ const PRECACHE_URLS = [
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/icon-512-maskable.png',
+  '/assets/anime/mascot-kuro.webp',
+  '/assets/anime/scene-day.webp',
+  '/assets/anime/scene-night.webp',
 ];
 
 self.addEventListener('install', (event) => {
@@ -30,7 +33,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/p/')) {
+  if (url.pathname.startsWith('/api/')) {
     return;
   }
   event.respondWith(

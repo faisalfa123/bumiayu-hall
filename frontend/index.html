@@ -2,18 +2,33 @@
 <html lang="id">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Bumiayu Hall" />
-    <meta name="theme-color" content="#0a0a0c" />
+    <meta name="theme-color" content="#F4FBF4" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/x-icon" sizes="any" href="/favicon.ico" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <title>Bumiayu Hall</title>
+    <script>
+      try {
+        var isDark = localStorage.getItem('bumiayu-theme') === 'dark';
+        if (isDark) {
+          document.documentElement.classList.add('dark');
+        }
+        var tc = document.querySelector('meta[name="theme-color"]');
+        if (tc) {
+          tc.setAttribute('content', isDark ? '#0E1511' : '#F4FBF4');
+        }
+        if (localStorage.getItem('bumiayu-lite-mode') === 'true') {
+          document.documentElement.classList.add('lite-mode');
+        }
+      } catch (e) {}
+    </script>
   </head>
-  <body class="bg-[#0a0a0c] text-white antialiased selection:bg-blue-500 selection:text-white">
+  <body class="ghibli-bg bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased transition-colors duration-filter-switch">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
     <script>

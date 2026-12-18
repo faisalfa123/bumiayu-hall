@@ -1,9 +1,9 @@
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::process::Command;
 use std::time::Duration;
-use sysinfo::{Disks, Networks, System};
+use sysinfo::{Disks, Networks, ProcessesToUpdate, System};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DiskInfo {
@@ -23,9 +23,13 @@ pub struct ProcessInfo {
 pub struct SystemStats {
     pub cpu_percent: f32,
     pub cpu_temp_c: Option<f32>,
+    pub cpu_cores: usize,
     pub ram_used_mb: u64,
     pub ram_total_mb: u64,
     pub ram_percent: f32,
+    pub load_avg_1: f64,
+    pub load_avg_5: f64,
+    pub load_avg_15: f64,
     pub uptime_hours: u64,
     pub hostname: String,
     pub os_name: String,
@@ -35,63 +39,152 @@ pub struct SystemStats {
 }
 
 fn read_cpu_temp() -> Option<f32> {
-    std::fs::read_to_string("/sys/class/thermal/thermal_zone0/temp")
-        .ok()
-        .and_then(|s| s.trim().parse::<f32>().ok())
-        .map(|millideg| millideg / 1000.0)
+    for path in [
+        "/sys/class/thermal/thermal_zone0/temp",
+        "/sys/class/thermal/thermal_zone1/temp",
+    ] {
+        if let Some(temp) = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .map(|millideg| {
+                if millideg > 1000.0 {
+                    millideg / 1000.0
+                } else {
+                    millideg
+                }
+            })
+        {
+            if temp > 0.0 && temp < 150.0 {
+                return Some(temp);
+            }
+        }
+    }
+    None
+}
+
+pub struct SystemMonitor {
+    sys: System,
+    disks: Disks,
+    networks: Networks,
+}
+
+impl SystemMonitor {
+    pub fn new() -> Self {
+        Self {
+            sys: System::new_all(),
+            disks: Disks::new_with_refreshed_list(),
+            networks: Networks::new_with_refreshed_list(),
+        }
+    }
+
+    pub fn sample(&mut self) -> SystemStats {
+        self.sys.refresh_cpu_usage();
+        self.sys.refresh_memory();
+        self.sys.refresh_processes(ProcessesToUpdate::All, true);
+        self.disks.refresh_list();
+        self.networks.refresh_list();
+
+        let cpu_percent = self.sys.global_cpu_usage();
+        let cpu_temp_c = read_cpu_temp();
+        let cpu_cores = self.sys.cpus().len().max(1);
+        let ram_used_mb = self.sys.used_memory() / (1024 * 1024);
+        let ram_total_mb = (self.sys.total_memory() / (1024 * 1024)).max(1);
+        let ram_percent = (ram_used_mb as f32 / ram_total_mb as f32) * 100.0;
+        let load = System::load_average();
+        let uptime_hours = System::uptime() / 3600;
+        let hostname = System::host_name().unwrap_or_else(|| "Server".to_string());
+        let os_name = System::long_os_version().unwrap_or_else(|| "Linux".to_string());
+
+        let mut seen_mounts = HashSet::new();
+        let disks = self
+            .disks
+            .iter()
+            .filter_map(|d| {
+                let total = d.total_space();
+                if total == 0 {
+                    return None;
+                }
+                let mount = d.mount_point().to_string_lossy().to_string();
+                if mount.starts_with("/snap") || !seen_mounts.insert(mount.clone()) {
+                    return None;
+                }
+                let used = total.saturating_sub(d.available_space());
+                Some(DiskInfo {
+                    mount,
+                    used_gb: (used as f64) / 1_073_741_824.0,
+                    total_gb: (total as f64) / 1_073_741_824.0,
+                })
+            })
+            .collect();
+
+        let interfaces = self
+            .networks
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect();
+
+        let mut procs: Vec<ProcessInfo> = self
+            .sys
+            .processes()
+            .values()
+            .filter_map(|p| {
+                let mem_mb = p.memory() / (1024 * 1024);
+                if mem_mb == 0 {
+                    return None;
+                }
+                Some(ProcessInfo {
+                    name: p.name().to_string_lossy().to_string(),
+                    cpu_percent: p.cpu_usage(),
+                    memory_mb: mem_mb,
+                })
+            })
+            .collect();
+        procs.sort_by(|a, b| b.memory_mb.cmp(&a.memory_mb));
+        procs.truncate(5);
+
+        SystemStats {
+            cpu_percent,
+            cpu_temp_c,
+            cpu_cores,
+            ram_used_mb,
+            ram_total_mb,
+            ram_percent,
+            load_avg_1: load.one,
+            load_avg_5: load.five,
+            load_avg_15: load.fifteen,
+            uptime_hours,
+            hostname,
+            os_name,
+            disks,
+            interfaces,
+            top_processes: procs,
+        }
+    }
 }
 
 pub fn gather_system_stats() -> SystemStats {
-    let mut sys = System::new_all();
-    sys.refresh_all();
-    let cpu_percent = sys.global_cpu_usage();
-    let cpu_temp_c = read_cpu_temp();
-    let ram_used_mb = sys.used_memory() / (1024 * 1024);
-    let ram_total_mb = (sys.total_memory() / (1024 * 1024)).max(1);
-    let ram_percent = (ram_used_mb as f32 / ram_total_mb as f32) * 100.0;
-    let uptime_hours = System::uptime() / 3600;
-    let hostname = System::host_name().unwrap_or_else(|| "Server".to_string());
-    let os_name = System::long_os_version().unwrap_or_else(|| "Linux".to_string());
+    SystemMonitor::new().sample()
+}
 
-    let disks = Disks::new_with_refreshed_list()
-        .iter()
-        .map(|d| DiskInfo {
-            mount: d.mount_point().to_string_lossy().to_string(),
-            used_gb: ((d.total_space() - d.available_space()) as f64) / 1_073_741_824.0,
-            total_gb: (d.total_space() as f64) / 1_073_741_824.0,
-        })
-        .collect();
-
-    let interfaces = Networks::new_with_refreshed_list()
-        .iter()
-        .map(|(name, _)| name.clone())
-        .collect();
-
-    let mut procs: Vec<ProcessInfo> = sys
-        .processes()
-        .values()
-        .map(|p| ProcessInfo {
-            name: p.name().to_string_lossy().to_string(),
-            cpu_percent: p.cpu_usage(),
-            memory_mb: p.memory() / (1024 * 1024),
-        })
-        .collect();
-    procs.sort_by(|a, b| b.memory_mb.cmp(&a.memory_mb));
-    procs.truncate(3);
-
-    SystemStats {
-        cpu_percent,
-        cpu_temp_c,
-        ram_used_mb,
-        ram_total_mb,
-        ram_percent,
-        uptime_hours,
-        hostname,
-        os_name,
-        disks,
-        interfaces,
-        top_processes: procs,
-    }
+pub async fn probe_tile_health(target_url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(target_url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let Some(port) = parsed.port_or_known_default() else {
+        return false;
+    };
+    let addr = format!("{}:{}", host, port);
+    matches!(
+        tokio::time::timeout(
+            Duration::from_millis(350),
+            tokio::net::TcpStream::connect(addr),
+        )
+        .await,
+        Ok(Ok(_))
+    )
 }
 
 #[derive(Debug, Deserialize)]

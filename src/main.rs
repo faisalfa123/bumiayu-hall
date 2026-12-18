@@ -2,16 +2,16 @@ mod auth;
 mod config;
 mod discovery;
 mod icons;
-mod proxy;
+mod state;
 
 use axum::{
-    extract::{Path, Request, State},
-    http::{header, Method, StatusCode},
+    extract::{Path, Query, Request, State},
+    http::{header, HeaderMap, Method, StatusCode},
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Json,
     },
-    routing::{any, get, post},
+    routing::{get, post},
     Router,
 };
 use reqwest::Client;
@@ -20,20 +20,21 @@ use serde::Deserialize;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
 
 use auth::{
     default_security_prompts, generate_token, hash_password, load_or_create_secrets,
-    normalize_answer, verify_password, SecurityQA,
+    normalize_answer, save_secrets, verify_password, SecurityQA,
 };
 use config::{load_or_create_config, save_config, AppConfig};
 use discovery::{
-    control_mastermind_service, discover_all_apps, fetch_mastermind_manifest, gather_system_info,
-    gather_system_stats,
+    control_mastermind_service, discover_all_apps, gather_system_info, gather_system_stats,
+    probe_tile_health, SystemMonitor,
 };
-use proxy::{proxy_handler, proxy_root_handler, AppState, CachedTelemetry};
+use state::{AppState, CachedTelemetry, TelemetrySample};
 
 #[derive(RustEmbed)]
 #[folder = "frontend/dist"]
@@ -42,6 +43,41 @@ struct Assets;
 #[derive(Deserialize)]
 struct RawYamlPayload {
     yaml: String,
+}
+
+#[derive(Deserialize)]
+struct SystemInfoQuery {
+    refresh: Option<u8>,
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn extract_admin_token(headers: &HeaderMap, body_token: Option<&str>) -> Option<String> {
+    if let Some(hdr_tok) = headers
+        .get("x-admin-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(hdr_tok.to_string());
+    }
+    body_token
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+async fn is_valid_admin(state: &AppState, headers: &HeaderMap, body_token: Option<&str>) -> bool {
+    let Some(token) = extract_admin_token(headers, body_token) else {
+        return false;
+    };
+    let sec = state.secrets.read().await;
+    !sec.admin_session_token.is_empty() && token == sec.admin_session_token
 }
 
 async fn bind_available_port(start_port: u16) -> (TcpListener, u16) {
@@ -58,59 +94,15 @@ async fn bind_available_port(start_port: u16) -> (TcpListener, u16) {
     }
 }
 
-#[tokio::main]
-async fn main() {
-    tracing_subscriber::fmt::init();
-
-    let version = include_str!("../VERSION").trim().to_string();
-    let config_path = "config.yaml".to_string();
-    let secrets_path = "secrets.json".to_string();
-    let cfg = load_or_create_config(&config_path);
-    let secrets = load_or_create_secrets(&secrets_path);
-
-    let (listener, active_port) = bind_available_port(1001).await;
-    tracing::info!("Bumiayu Hall v{} listening on http://0.0.0.0:{}", version, active_port);
-
-    let http_client = Client::builder()
-        .danger_accept_invalid_certs(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("reqwest client");
-
-    let state = AppState {
-        config: Arc::new(RwLock::new(cfg)),
-        secrets: Arc::new(RwLock::new(secrets)),
-        cache: Arc::new(RwLock::new(CachedTelemetry::default())),
-        icon_store: Arc::new(icons::IconStore::new("icon_cache")),
-        config_path,
-        active_port,
-        version,
-        http_client,
-    };
-
-    // Background Mastermind v2 Auto-Sync & Telemetry Cache (every 10s)
-    let sync_state = state.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
-        loop {
-            interval.tick().await;
-            let stats = gather_system_stats();
-            let info = gather_system_info(sync_state.active_port, &sync_state.version);
-            sync_mastermind_once(&sync_state).await;
-            let mut cache = sync_state.cache.write().await;
-            cache.stats = Some(stats);
-            cache.info = Some(info);
-        }
-    });
-
-    let app = Router::new()
+pub fn build_app(state: AppState) -> Router {
+    Router::new()
         .route("/api/health", get(health_handler))
         .route("/api/system-info", get(system_info_handler))
         .route("/api/system-stats", get(system_stats_handler))
         .route("/api/v1/system/stats", get(system_stats_handler))
         .route("/api/v1/mobile/dashboard", get(mobile_dashboard_handler))
         .route("/api/v1/mobile/performance", get(mobile_performance_handler))
-        .route("/api/v1/mobile/action", post(mobile_action_handler))
+        .route("/api/cache/clear", post(cache_clear_handler))
         .route("/api/v1/events", get(events_sse_handler))
         .route("/api/v1/mastermind/test", post(mastermind_test_handler))
         .route("/api/apps/:slug/icon", get(app_icon_handler))
@@ -125,16 +117,98 @@ async fn main() {
         .route("/api/auth/recovery-setup", post(recovery_setup_handler))
         .route("/api/auth/reset-admin", post(reset_admin_handler))
         .route("/api/service/toggle", post(service_toggle_handler))
-        .route("/api/server/action", post(server_action_handler))
         .route("/api/config", get(get_config_handler).put(update_config_handler))
         .route("/api/config/yaml", get(get_yaml_handler).put(update_yaml_handler))
-        .route("/p/:slug", any(proxy_root_handler))
-        .route("/p/:slug/", any(proxy_root_handler))
-        .route("/p/:slug/*rest", any(proxy_handler))
         .fallback(static_handler)
         .layer(CorsLayer::permissive())
-        .with_state(state);
+        .with_state(state)
+}
 
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt::init();
+
+    let version = include_str!("../VERSION").trim().to_string();
+    let config_path = "config.yaml".to_string();
+    let secrets_path = "secrets.json".to_string();
+    let cfg = load_or_create_config(&config_path);
+    let secrets = load_or_create_secrets(&secrets_path);
+
+    let (listener, active_port) = bind_available_port(1001).await;
+    tracing::info!(
+        "Bumiayu Hall v{} listening on http://0.0.0.0:{}",
+        version,
+        active_port
+    );
+
+    let http_client = Client::builder()
+        .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("reqwest client");
+
+    let initial_info = gather_system_info(active_port, &version);
+    let mut initial_cache = CachedTelemetry::default();
+    initial_cache.info = Some(initial_info);
+
+    let state = AppState {
+        config: Arc::new(RwLock::new(cfg)),
+        secrets: Arc::new(RwLock::new(secrets)),
+        cache: Arc::new(RwLock::new(initial_cache)),
+        icon_store: Arc::new(icons::IconStore::new("icon_cache")),
+        config_path,
+        secrets_path,
+        active_port,
+        version,
+        http_client,
+    };
+
+    // Background Mastermind v2 Auto-Sync, Stateful SystemMonitor & History Ring Buffer (every 10s)
+    let sync_state = state.clone();
+    tokio::spawn(async move {
+        let mut monitor = SystemMonitor::new();
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
+        loop {
+            interval.tick().await;
+            let stats = monitor.sample();
+            sync_mastermind_once(&sync_state).await;
+
+            let non_mm_tiles: Vec<(String, String)> = {
+                let cache = sync_state.cache.read().await;
+                let cfg = sync_state.config.read().await;
+                cfg.tiles
+                    .iter()
+                    .filter(|t| !cache.mastermind_apps.contains_key(&t.slug))
+                    .map(|t| (t.slug.clone(), t.target_url.clone()))
+                    .collect()
+            };
+
+            let probe_results = futures_util::future::join_all(non_mm_tiles.into_iter().map(
+                |(slug, url)| async move {
+                    let ok = probe_tile_health(&url).await;
+                    (slug, ok)
+                },
+            ))
+            .await;
+
+            let sample = TelemetrySample {
+                ts_unix: now_unix(),
+                cpu_percent: stats.cpu_percent,
+                cpu_temp_c: stats.cpu_temp_c,
+                ram_percent: stats.ram_percent,
+            };
+
+            let mut cache = sync_state.cache.write().await;
+            cache.stats = Some(stats);
+            cache.history.record(sample);
+            for (slug, ok) in probe_results {
+                cache.tile_health.insert(slug, ok);
+            }
+        }
+    });
+
+    let app = build_app(state);
     axum::serve(listener, app).await.expect("server error");
 }
 
@@ -146,30 +220,61 @@ async fn health_handler(State(state): State<AppState>) -> impl IntoResponse {
     }))
 }
 
-async fn system_info_handler(State(state): State<AppState>) -> impl IntoResponse {
-    Json(gather_system_info(state.active_port, &state.version))
+async fn system_info_handler(
+    State(state): State<AppState>,
+    Query(query): Query<SystemInfoQuery>,
+) -> impl IntoResponse {
+    if query.refresh == Some(1) {
+        let info = gather_system_info(state.active_port, &state.version);
+        let mut cache = state.cache.write().await;
+        cache.info = Some(info.clone());
+        return Json(info);
+    }
+    let cached = {
+        let cache = state.cache.read().await;
+        cache.info.clone()
+    };
+    if let Some(info) = cached {
+        Json(info)
+    } else {
+        let info = gather_system_info(state.active_port, &state.version);
+        let mut cache = state.cache.write().await;
+        cache.info = Some(info.clone());
+        Json(info)
+    }
 }
 
-// TODO(mastermind-telemetry): Saat Mastermind v2 menyediakan endpoint telemetri sistem,
-// migrasikan pembacaan CPU/RAM/suhu ke Mastermind API agar Bumiayu Hall tidak membaca host langsung.
-async fn system_stats_handler() -> impl IntoResponse {
-    Json(gather_system_stats())
+async fn system_stats_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let cached = {
+        let cache = state.cache.read().await;
+        cache.stats.clone()
+    };
+    Json(cached.unwrap_or_else(gather_system_stats))
 }
 
 async fn mobile_dashboard_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let cache = state.cache.read().await;
-    let stats = cache.stats.clone().unwrap_or_else(gather_system_stats);
-    let info = cache
-        .info
-        .clone()
-        .unwrap_or_else(|| gather_system_info(state.active_port, &state.version));
+    let (stats, info, mm_status, mm_last_error, mm_stale, mm_apps, tile_health) = {
+        let cache = state.cache.read().await;
+        (
+            cache.stats.clone().unwrap_or_else(gather_system_stats),
+            cache
+                .info
+                .clone()
+                .unwrap_or_else(|| gather_system_info(state.active_port, &state.version)),
+            cache.mastermind_status.clone(),
+            cache.mastermind_last_error.clone(),
+            cache.mastermind_stale,
+            cache.mastermind_apps.clone(),
+            cache.tile_health.clone(),
+        )
+    };
     let cfg = state.config.read().await;
 
     let tiles: Vec<serde_json::Value> = cfg
         .tiles
         .iter()
         .map(|t| {
-            let mm_app = cache.mastermind_apps.get(&t.slug);
+            let mm_app = mm_apps.get(&t.slug);
             let (running, healthy, status_str) = if let Some(app) = mm_app {
                 let s = if app.running && app.healthy {
                     "Live"
@@ -182,7 +287,7 @@ async fn mobile_dashboard_handler(State(state): State<AppState>) -> impl IntoRes
             } else if t.category == "Mastermind v2" || t.category == "Mastermind API" {
                 (false, false, "Offline")
             } else {
-                let live = cache.tile_health.get(&t.slug).copied().unwrap_or(true);
+                let live = tile_health.get(&t.slug).copied().unwrap_or(true);
                 (live, live, if live { "Live" } else { "Down" })
             };
             serde_json::json!({
@@ -190,6 +295,7 @@ async fn mobile_dashboard_handler(State(state): State<AppState>) -> impl IntoRes
                 "name": t.name,
                 "slug": t.slug,
                 "target_url": t.target_url,
+                "public_url": t.public_url,
                 "icon": t.icon,
                 "icon_url": t.icon_url,
                 "color": t.color,
@@ -205,16 +311,20 @@ async fn mobile_dashboard_handler(State(state): State<AppState>) -> impl IntoRes
 
     Json(serde_json::json!({
         "mastermind": {
-            "status": if cache.mastermind_status.is_empty() { "token_missing" } else { &cache.mastermind_status },
-            "last_error": cache.mastermind_last_error,
-            "stale": cache.mastermind_stale,
+            "status": if mm_status.is_empty() { "token_missing" } else { &mm_status },
+            "last_error": mm_last_error,
+            "stale": mm_stale,
         },
+        "reverse_proxy": cfg.reverse_proxy,
         "system_capsule": {
             "cpu_percent": stats.cpu_percent,
             "cpu_temp_c": stats.cpu_temp_c,
+            "cpu_cores": stats.cpu_cores,
             "ram_percent": stats.ram_percent,
             "ram_used_mb": stats.ram_used_mb,
             "ram_total_mb": stats.ram_total_mb,
+            "load_avg_1": stats.load_avg_1,
+            "load_avg_5": stats.load_avg_5,
             "tailscale_ip": info.tailscale_ip,
             "lan_ip": info.lan_ip,
             "interfaces": stats.interfaces,
@@ -228,27 +338,41 @@ async fn mobile_dashboard_handler(State(state): State<AppState>) -> impl IntoRes
 }
 
 async fn mobile_performance_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let cache = state.cache.read().await;
-    let stats = cache.stats.clone().unwrap_or_else(gather_system_stats);
+    let (stats, history) = {
+        let cache = state.cache.read().await;
+        (
+            cache.stats.clone().unwrap_or_else(gather_system_stats),
+            cache.history.to_json_map(),
+        )
+    };
     Json(serde_json::json!({
         "disks": stats.disks,
         "top_processes": stats.top_processes,
         "uptime_hours": stats.uptime_hours,
         "os_name": stats.os_name,
-        "hostname": stats.hostname
+        "hostname": stats.hostname,
+        "cpu_percent": stats.cpu_percent,
+        "cpu_temp_c": stats.cpu_temp_c,
+        "cpu_cores": stats.cpu_cores,
+        "ram_used_mb": stats.ram_used_mb,
+        "ram_total_mb": stats.ram_total_mb,
+        "ram_percent": stats.ram_percent,
+        "load_avg_1": stats.load_avg_1,
+        "load_avg_5": stats.load_avg_5,
+        "history": history
     }))
 }
 
-#[derive(Deserialize)]
-struct MobileActionPayload {
-    action: String,
-}
-
-async fn mobile_action_handler(Json(payload): Json<MobileActionPayload>) -> impl IntoResponse {
+async fn cache_clear_handler(State(state): State<AppState>) -> impl IntoResponse {
+    state.icon_store.clear_all().await;
+    let info = gather_system_info(state.active_port, &state.version);
+    {
+        let mut cache = state.cache.write().await;
+        cache.info = Some(info);
+    }
     Json(serde_json::json!({
         "ok": true,
-        "action": payload.action,
-        "message": format!("Aksi '{}' dieksekusi", payload.action)
+        "message": "Cache dibersihkan"
     }))
 }
 
@@ -261,13 +385,8 @@ struct PasswordPayload {
 struct ServiceTogglePayload {
     slug: String,
     enable: bool,
-    admin_token: String,
-}
-
-#[derive(Deserialize)]
-struct ServerActionPayload {
-    action: String,
-    root_password: String,
+    #[serde(default)]
+    admin_token: Option<String>,
 }
 
 async fn register_device_handler() -> impl IntoResponse {
@@ -280,9 +399,14 @@ async fn admin_login_handler(
 ) -> impl IntoResponse {
     let sec = state.secrets.read().await;
     if verify_password(&payload.password, &sec.admin_hash) {
-        Json(serde_json::json!({ "ok": true, "admin_token": sec.admin_session_token })).into_response()
+        Json(serde_json::json!({ "ok": true, "admin_token": sec.admin_session_token }))
+            .into_response()
     } else {
-        (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "error": "Sandi Admin salah" }))).into_response()
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "error": "Sandi Admin salah" })),
+        )
+            .into_response()
     }
 }
 
@@ -297,6 +421,9 @@ async fn change_password_handler(
     State(state): State<AppState>,
     Json(payload): Json<ChangePasswordPayload>,
 ) -> impl IntoResponse {
+    if payload.new_password.trim().len() < 4 {
+        return (StatusCode::BAD_REQUEST, "Sandi baru minimal 4 karakter").into_response();
+    }
     let mut sec = state.secrets.write().await;
     let valid = match payload.role.as_str() {
         "admin" => verify_password(&payload.current_password, &sec.admin_hash),
@@ -306,17 +433,19 @@ async fn change_password_handler(
     if !valid {
         return (StatusCode::UNAUTHORIZED, "Sandi lama salah").into_response();
     }
-    let Ok(new_hash) = auth::hash_password(&payload.new_password) else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "Gagal mengenkripsi sandi").into_response();
+    let Ok(new_hash) = hash_password(payload.new_password.trim()) else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Gagal mengenkripsi sandi",
+        )
+            .into_response();
     };
     if payload.role == "admin" {
         sec.admin_hash = new_hash;
     } else {
         sec.root_hash = new_hash;
     }
-    if let Ok(json) = serde_json::to_string_pretty(&*sec) {
-        let _ = std::fs::write("secrets.json", json);
-    }
+    let _ = save_secrets(&state.secrets_path, &sec);
     Json(serde_json::json!({ "ok": true, "message": format!("Sandi {} berhasil diubah", payload.role) })).into_response()
 }
 
@@ -328,7 +457,11 @@ async fn root_verify_handler(
     if verify_password(&payload.password, &sec.root_hash) {
         Json(serde_json::json!({ "ok": true })).into_response()
     } else {
-        (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "error": "Sandi Root salah" }))).into_response()
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "ok": false, "error": "Sandi Root salah" })),
+        )
+            .into_response()
     }
 }
 
@@ -340,7 +473,8 @@ struct RecoveryQAInput {
 
 #[derive(Deserialize)]
 struct RecoverySetupPayload {
-    admin_token: String,
+    #[serde(default)]
+    admin_token: Option<String>,
     items: Vec<RecoveryQAInput>,
 }
 
@@ -369,10 +503,10 @@ async fn recovery_questions_handler(State(state): State<AppState>) -> impl IntoR
 
 async fn recovery_setup_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(payload): Json<RecoverySetupPayload>,
 ) -> impl IntoResponse {
-    let mut sec = state.secrets.write().await;
-    if payload.admin_token != sec.admin_session_token {
+    if !is_valid_admin(&state, &headers, payload.admin_token.as_deref()).await {
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
     if payload.items.len() != 3
@@ -390,7 +524,10 @@ async fn recovery_setup_handler(
     let mut qas = Vec::with_capacity(3);
     for item in payload.items {
         let Ok(answer_hash) = hash_password(&normalize_answer(&item.answer)) else {
-            return (StatusCode::INTERNAL_SERVER_ERROR, "Gagal mengenkripsi jawaban")
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Gagal mengenkripsi jawaban",
+            )
                 .into_response();
         };
         qas.push(SecurityQA {
@@ -398,10 +535,9 @@ async fn recovery_setup_handler(
             answer_hash,
         });
     }
+    let mut sec = state.secrets.write().await;
     sec.security_questions = qas;
-    if let Ok(json) = serde_json::to_string_pretty(&*sec) {
-        let _ = std::fs::write("secrets.json", json);
-    }
+    let _ = save_secrets(&state.secrets_path, &sec);
     Json(serde_json::json!({ "ok": true, "message": "3 pertanyaan verifikasi berhasil disimpan" }))
         .into_response()
 }
@@ -447,9 +583,7 @@ async fn reset_admin_handler(
     };
     sec.admin_hash = new_hash;
     sec.admin_session_token = generate_token();
-    if let Ok(json) = serde_json::to_string_pretty(&*sec) {
-        let _ = std::fs::write("secrets.json", json);
-    }
+    let _ = save_secrets(&state.secrets_path, &sec);
     Json(serde_json::json!({ "ok": true, "message": "Sandi Admin berhasil direset" }))
         .into_response()
 }
@@ -464,7 +598,7 @@ async fn sync_mastermind_once(state: &AppState) {
         )
     };
 
-    let sync = fetch_mastermind_manifest(&api_url, &token, insecure_tls).await;
+    let sync = discovery::fetch_mastermind_manifest(&api_url, &token, insecure_tls).await;
     if sync.connection_status == "connected" {
         let mut mm_map = std::collections::HashMap::new();
         let tiles_snapshot = {
@@ -482,9 +616,10 @@ async fn sync_mastermind_once(state: &AppState) {
                         name: app.name.clone(),
                         slug: app.slug.clone(),
                         target_url: app.target_url.clone(),
+                        public_url: None,
                         icon: app.icon.clone(),
                         icon_url: None,
-                        color: "#0078D7".to_string(),
+                        color: "#076453".to_string(),
                         size: config::TileSize::Medium,
                         category: app.source.clone(),
                     });
@@ -563,21 +698,7 @@ async fn app_icon_handler(
     }
 }
 
-#[derive(Deserialize)]
-struct RefreshIconsPayload {
-    admin_token: String,
-}
-
-async fn refresh_icons_handler(
-    State(state): State<AppState>,
-    Json(payload): Json<RefreshIconsPayload>,
-) -> impl IntoResponse {
-    let sec = state.secrets.read().await;
-    if payload.admin_token != sec.admin_session_token {
-        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
-    }
-    drop(sec);
-
+async fn refresh_icons_handler(State(state): State<AppState>) -> impl IntoResponse {
     state.icon_store.clear_all().await;
 
     let (tiles, insecure_tls) = {
@@ -627,7 +748,8 @@ async fn events_sse_handler(
 
 #[derive(Deserialize)]
 struct MastermindTestPayload {
-    admin_token: String,
+    #[serde(default)]
+    admin_token: Option<String>,
     mastermind_api_url: Option<String>,
     mastermind_bridge_token: Option<String>,
     mastermind_insecure_tls: Option<bool>,
@@ -635,13 +757,12 @@ struct MastermindTestPayload {
 
 async fn mastermind_test_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(payload): Json<MastermindTestPayload>,
 ) -> impl IntoResponse {
-    let sec = state.secrets.read().await;
-    if payload.admin_token != sec.admin_session_token {
+    if !is_valid_admin(&state, &headers, payload.admin_token.as_deref()).await {
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
-    drop(sec);
 
     let cfg = state.config.read().await.clone();
     let url = payload.mastermind_api_url.unwrap_or(cfg.mastermind_api_url);
@@ -649,20 +770,21 @@ async fn mastermind_test_handler(
         Some(t) if t != "***" => t,
         _ => cfg.mastermind_bridge_token,
     };
-    let insecure = payload.mastermind_insecure_tls.unwrap_or(cfg.mastermind_insecure_tls);
-    let res = fetch_mastermind_manifest(&url, &token, insecure).await;
+    let insecure = payload
+        .mastermind_insecure_tls
+        .unwrap_or(cfg.mastermind_insecure_tls);
+    let res = discovery::fetch_mastermind_manifest(&url, &token, insecure).await;
     Json(res).into_response()
 }
 
 async fn service_toggle_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(payload): Json<ServiceTogglePayload>,
 ) -> impl IntoResponse {
-    let sec = state.secrets.read().await;
-    if payload.admin_token != sec.admin_session_token {
+    if !is_valid_admin(&state, &headers, payload.admin_token.as_deref()).await {
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
-    drop(sec);
 
     let action = if payload.enable { "start" } else { "stop" };
     let (api_url, token, insecure_tls) = {
@@ -691,17 +813,6 @@ async fn service_toggle_handler(
         )
             .into_response(),
     }
-}
-
-async fn server_action_handler(
-    State(state): State<AppState>,
-    Json(payload): Json<ServerActionPayload>,
-) -> impl IntoResponse {
-    let sec = state.secrets.read().await;
-    if !verify_password(&payload.root_password, &sec.root_hash) {
-        return (StatusCode::UNAUTHORIZED, "Sandi Root salah").into_response();
-    }
-    Json(serde_json::json!({ "ok": true, "action": payload.action, "message": format!("Aksi '{}' diterima", payload.action) })).into_response()
 }
 
 async fn discover_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -750,19 +861,22 @@ async fn sync_discover_handler(State(state): State<AppState>) -> impl IntoRespon
         let mut cfg = state.config.write().await;
 
         let mut kept_tiles = Vec::with_capacity(cfg.tiles.len());
-        for tile in cfg.tiles.drain(..) {
-            let live = if mm_slugs.contains(&tile.slug) {
-                true
-            } else {
-                state
-                    .http_client
-                    .head(&tile.target_url)
-                    .timeout(std::time::Duration::from_millis(400))
-                    .send()
-                    .await
-                    .is_ok()
-            };
-            if is_legacy_dummy_tile(&tile) && !mm_slugs.contains(&tile.slug) && !live {
+        let old_tiles = std::mem::take(&mut cfg.tiles);
+        let probes = futures_util::future::join_all(old_tiles.into_iter().map(|tile| {
+            let in_mm = mm_slugs.contains(&tile.slug);
+            async move {
+                let live = if in_mm {
+                    true
+                } else {
+                    probe_tile_health(&tile.target_url).await
+                };
+                (tile, in_mm, live)
+            }
+        }))
+        .await;
+
+        for (tile, in_mm, live) in probes {
+            if is_legacy_dummy_tile(&tile) && !in_mm && !live {
                 continue;
             }
             health_map.insert(tile.slug.clone(), live);
@@ -782,9 +896,10 @@ async fn sync_discover_handler(State(state): State<AppState>) -> impl IntoRespon
                     name: app.name,
                     slug: app.slug,
                     target_url: app.target_url,
+                    public_url: None,
                     icon: app.icon,
                     icon_url: None,
-                    color: "#0ea5e9".to_string(),
+                    color: "#076453".to_string(),
                     size: config::TileSize::Medium,
                     category: app.source,
                 });
@@ -821,14 +936,27 @@ async fn get_config_handler(State(state): State<AppState>) -> impl IntoResponse 
 
 async fn update_config_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(mut new_cfg): Json<AppConfig>,
 ) -> impl IntoResponse {
-    {
-        let existing = state.config.read().await;
-        if new_cfg.mastermind_bridge_token == "***" {
-            new_cfg.mastermind_bridge_token = existing.mastermind_bridge_token.clone();
-        }
+    let admin_ok = is_valid_admin(&state, &headers, None).await;
+    let existing = state.config.read().await.clone();
+
+    let mm_changed = new_cfg.mastermind_api_url != existing.mastermind_api_url
+        || (new_cfg.mastermind_bridge_token != "***"
+            && new_cfg.mastermind_bridge_token != existing.mastermind_bridge_token)
+        || new_cfg.mastermind_insecure_tls != existing.mastermind_insecure_tls
+        || new_cfg.enable_local_port_scan != existing.enable_local_port_scan;
+
+    if !admin_ok {
+        new_cfg.mastermind_api_url = existing.mastermind_api_url.clone();
+        new_cfg.mastermind_bridge_token = existing.mastermind_bridge_token.clone();
+        new_cfg.mastermind_insecure_tls = existing.mastermind_insecure_tls;
+        new_cfg.enable_local_port_scan = existing.enable_local_port_scan;
+    } else if new_cfg.mastermind_bridge_token == "***" {
+        new_cfg.mastermind_bridge_token = existing.mastermind_bridge_token.clone();
     }
+
     if let Err(e) = save_config(&state.config_path, &new_cfg) {
         return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
     }
@@ -836,13 +964,21 @@ async fn update_config_handler(
         let mut cfg = state.config.write().await;
         *cfg = new_cfg;
     }
-    sync_mastermind_once(&state).await;
+    if admin_ok && mm_changed {
+        sync_mastermind_once(&state).await;
+    }
     StatusCode::OK.into_response()
 }
 
-async fn get_yaml_handler(State(state): State<AppState>) -> impl IntoResponse {
-    let cfg = state.config.read().await;
-    match serde_yaml::to_string(&*cfg) {
+async fn get_yaml_handler(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    let mut cfg = state.config.read().await.clone();
+    if !cfg.mastermind_bridge_token.is_empty() {
+        cfg.mastermind_bridge_token = "***".to_string();
+    }
+    match serde_yaml::to_string(&cfg) {
         Ok(yaml) => (StatusCode::OK, yaml).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
@@ -850,10 +986,18 @@ async fn get_yaml_handler(State(state): State<AppState>) -> impl IntoResponse {
 
 async fn update_yaml_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(payload): Json<RawYamlPayload>,
 ) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
     match serde_yaml::from_str::<AppConfig>(&payload.yaml) {
-        Ok(new_cfg) => {
+        Ok(mut new_cfg) => {
+            if new_cfg.mastermind_bridge_token == "***" {
+                let existing = state.config.read().await;
+                new_cfg.mastermind_bridge_token = existing.mastermind_bridge_token.clone();
+            }
             if let Err(e) = save_config(&state.config_path, &new_cfg) {
                 return (StatusCode::INTERNAL_SERVER_ERROR, e).into_response();
             }
@@ -865,9 +1009,13 @@ async fn update_yaml_handler(
     }
 }
 
-async fn static_handler(State(state): State<AppState>, req: Request) -> impl IntoResponse {
+async fn static_handler(req: Request) -> impl IntoResponse {
     let path = req.uri().path().trim_start_matches('/').to_string();
-    let file_path = if path.is_empty() { "index.html" } else { path.as_str() };
+    let file_path = if path.is_empty() {
+        "index.html"
+    } else {
+        path.as_str()
+    };
 
     if matches!(*req.method(), Method::GET | Method::HEAD) {
         if let Some(content) = Assets::get(file_path) {
@@ -876,12 +1024,169 @@ async fn static_handler(State(state): State<AppState>, req: Request) -> impl Int
         }
     }
 
-    if let Some(resp) = proxy::proxy_referer_fallback(state, req).await {
-        return resp;
-    }
-
     match Assets::get("index.html") {
         Some(content) => ([(header::CONTENT_TYPE, "text/html")], content.data).into_response(),
         None => (StatusCode::NOT_FOUND, "Frontend not built yet").into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::SecretsConfig;
+    use crate::config::TileItem;
+
+    async fn spawn_test_server() -> (String, String, Arc<RwLock<AppConfig>>) {
+        let dir = std::env::temp_dir().join(format!("bh_test_{}", generate_token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config_path = dir.join("config.yaml").to_string_lossy().to_string();
+        let secrets_path = dir.join("secrets.json").to_string_lossy().to_string();
+        let icon_dir = dir.join("icon_cache");
+
+        let mut cfg = AppConfig::default();
+        cfg.mastermind_api_url = "https://127.0.0.1:9443".to_string();
+        cfg.mastermind_bridge_token = "super-secret-mm-token".to_string();
+        save_config(&config_path, &cfg).unwrap();
+
+        let admin_token = "test-admin-session-token".to_string();
+        let secrets = SecretsConfig {
+            admin_hash: hash_password("admin123").unwrap(),
+            root_hash: hash_password("root123").unwrap(),
+            admin_session_token: admin_token.clone(),
+            security_questions: Vec::new(),
+        };
+        save_secrets(&secrets_path, &secrets).unwrap();
+
+        let mut cache = CachedTelemetry::default();
+        cache.history.record(TelemetrySample {
+            ts_unix: 1_700_000_000,
+            cpu_percent: 15.0,
+            cpu_temp_c: Some(46.5),
+            ram_percent: 42.0,
+        });
+
+        let cfg_arc = Arc::new(RwLock::new(cfg));
+        let state = AppState {
+            config: cfg_arc.clone(),
+            secrets: Arc::new(RwLock::new(secrets)),
+            cache: Arc::new(RwLock::new(cache)),
+            icon_store: Arc::new(icons::IconStore::new(icon_dir)),
+            config_path,
+            secrets_path,
+            active_port: 1001,
+            version: "0.11.00".to_string(),
+            http_client: Client::new(),
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_app(state);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        (format!("http://{}", addr), admin_token, cfg_arc)
+    }
+
+    #[tokio::test]
+    async fn test_yaml_endpoints_require_admin_and_mask_token() {
+        let (base, admin_token, _) = spawn_test_server().await;
+        let client = Client::new();
+
+        // Unauthenticated YAML GET -> 401
+        let unauth_get = client
+            .get(format!("{}/api/config/yaml", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_get.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // Unauthenticated YAML PUT -> 401
+        let unauth_put = client
+            .put(format!("{}/api/config/yaml", base))
+            .json(&serde_json::json!({ "yaml": "title: Hacked\naccent_color: '#000'\ntiles: []" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_put.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // Authenticated YAML GET -> 200 with masked bridge token
+        let auth_get = client
+            .get(format!("{}/api/config/yaml", base))
+            .header("X-Admin-Token", &admin_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(auth_get.status(), reqwest::StatusCode::OK);
+        let body = auth_get.text().await.unwrap();
+        assert!(!body.contains("super-secret-mm-token"));
+        assert!(body.contains("***"));
+    }
+
+    #[tokio::test]
+    async fn test_put_config_non_admin_protects_mastermind_fields() {
+        let (base, _, cfg_arc) = spawn_test_server().await;
+        let client = Client::new();
+
+        let mut payload = cfg_arc.read().await.clone();
+        payload.mastermind_api_url = "https://evil.example:9999".to_string();
+        payload.mastermind_bridge_token = "stolen-override".to_string();
+        payload.reverse_proxy.enabled = true;
+        payload.reverse_proxy.base_domain = "home.lan".to_string();
+        payload.tiles.push(TileItem {
+            id: "senandung-1".to_string(),
+            name: "Senandung".to_string(),
+            slug: "senandung".to_string(),
+            target_url: "http://127.0.0.1:4533".to_string(),
+            public_url: None,
+            icon: "globe".to_string(),
+            icon_url: None,
+            color: "#076453".to_string(),
+            size: config::TileSize::Medium,
+            category: "Server Home".to_string(),
+        });
+
+        let resp = client
+            .put(format!("{}/api/config", base))
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+
+        let saved = cfg_arc.read().await.clone();
+        assert_eq!(saved.mastermind_api_url, "https://127.0.0.1:9443");
+        assert_eq!(saved.mastermind_bridge_token, "super-secret-mm-token");
+        assert!(saved.reverse_proxy.enabled);
+        assert_eq!(saved.reverse_proxy.base_domain, "home.lan");
+        assert_eq!(saved.tiles.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_performance_history_and_no_proxy_route() {
+        let (base, _, _) = spawn_test_server().await;
+        let client = Client::new();
+
+        let perf_resp = client
+            .get(format!("{}/api/v1/mobile/performance", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(perf_resp.status(), reqwest::StatusCode::OK);
+        let perf_json: serde_json::Value = perf_resp.json().await.unwrap();
+        assert!(perf_json["history"]["15m"].is_array());
+        assert_eq!(perf_json["history"]["15m"].as_array().unwrap().len(), 1);
+        assert!(perf_json["history"]["1j"].is_array());
+        assert!(perf_json["history"]["24j"].is_array());
+        assert!(perf_json["cpu_cores"].as_u64().unwrap() >= 1);
+        assert!(perf_json["load_avg_1"].is_number());
+
+        // /p/anything/ should fall through to static SPA (or 404 if frontend not built), never proxy 502
+        let proxy_resp = client
+            .get(format!("{}/p/senandung/", base))
+            .send()
+            .await
+            .unwrap();
+        assert_ne!(proxy_resp.status(), reqwest::StatusCode::BAD_GATEWAY);
     }
 }

@@ -2,50 +2,244 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  --accent-color: #0078d7;
+@layer base {
+  button,
+  a[href],
+  select,
+  summary,
+  [role='button'],
+  [role='tab'],
+  [role='switch'] {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  [aria-disabled='true'] {
+    cursor: not-allowed;
+  }
 }
 
-.metro-tile {
-  transition: transform 0.14s cubic-bezier(0.22, 1, 0.36, 1), filter 0.15s ease;
+.ghibli-bg {
+  background-image: radial-gradient(#bec9c4 1px, transparent 1px);
+  background-size: 16px 16px;
 }
 
-.metro-tile:active {
-  transform: scale(0.95);
-  filter: brightness(0.9);
+html.dark .ghibli-bg {
+  background-image: radial-gradient(#3f4945 1px, transparent 1px);
+  background-size: 16px 16px;
 }
 
-@keyframes pulse-arrow {
+.cel-card {
+  box-shadow: 0 3px 0 #bec9c4;
+}
+
+html.dark .cel-card {
+  box-shadow: 0 3px 0 #252b27;
+}
+
+.cel-card-interactive {
+  box-shadow: 0 3px 0 #bec9c4;
+}
+
+.cel-card-interactive:hover {
+  box-shadow: 0 5px 0 #076453;
+}
+
+.cel-card-interactive:active {
+  box-shadow: 0 1px 0 #076453;
+}
+
+html.dark .cel-card-interactive {
+  box-shadow: 0 3px 0 #252b27;
+}
+
+html.dark .cel-card-interactive:hover {
+  box-shadow: 0 5px 0 #88d5c0;
+}
+
+html.dark .cel-card-interactive:active {
+  box-shadow: 0 1px 0 #88d5c0;
+}
+
+@keyframes live-breathe {
   0%, 100% {
-    transform: translateY(0);
+    opacity: 1;
+    transform: scale(1);
   }
   50% {
-    transform: translateY(-6px);
+    opacity: 0.45;
+    transform: scale(0.88);
   }
 }
 
-.animate-arrow {
-  animation: pulse-arrow 1.2s ease-in-out infinite;
+.animate-live-breathe {
+  animation: live-breathe 2.4s ease-in-out infinite;
 }
 
-@keyframes fade-up {
+@keyframes mascot-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+.animate-mascot-float {
+  animation: mascot-float 3.2s ease-in-out infinite;
+}
+
+@keyframes anime-pop {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(10px) scale(0.96);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
 }
 
-.animate-fade-up {
-  animation: fade-up 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+.animate-anime-pop {
+  animation: anime-pop 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes twinkle-soft {
+  0%, 100% {
+    opacity: 0.9;
+    transform: scale(1) rotate(0deg);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82) rotate(12deg);
+  }
+}
+
+.animate-twinkle-soft {
+  animation: twinkle-soft 2.8s ease-in-out infinite;
+  transform-origin: center;
+}
+
+@keyframes nav-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+.animate-nav-float {
+  animation: nav-float 2.2s ease-in-out infinite;
+}
+
+@keyframes draw-spark {
+  from {
+    stroke-dashoffset: 420;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.animate-draw-spark {
+  stroke-dasharray: 420;
+  animation: draw-spark 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes spin-once {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-spin-once {
+  animation: spin-once 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes flow-dash {
+  to {
+    stroke-dashoffset: -14;
+  }
+}
+
+.animate-flow-dash {
+  animation: flow-dash 1.2s linear infinite;
+}
+
+@keyframes packet-drop {
+  0% {
+    transform: translateY(0px);
+    opacity: 0;
+  }
+  20% {
+    opacity: 1;
+  }
+  80% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(20px);
+    opacity: 0;
+  }
+}
+
+.animate-packet-drop {
+  animation: packet-drop 1.4s ease-in-out infinite;
+}
+
+@keyframes bell-ring {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(14deg);
+  }
+  50% {
+    transform: rotate(-12deg);
+  }
+  75% {
+    transform: rotate(8deg);
+  }
+}
+
+.animate-bell-ring {
+  animation: bell-ring 360ms ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-live-breathe,
+  .animate-mascot-float,
+  .animate-anime-pop,
+  .animate-twinkle-soft,
+  .animate-nav-float,
+  .animate-draw-spark,
+  .animate-spin-once,
+  .animate-flow-dash,
+  .animate-packet-drop,
+  .animate-bell-ring {
+    animation: none !important;
+  }
+}
+
+html.lite-mode .animate-live-breathe,
+html.lite-mode .animate-mascot-float,
+html.lite-mode .animate-anime-pop,
+html.lite-mode .animate-twinkle-soft,
+html.lite-mode .animate-nav-float,
+html.lite-mode .animate-draw-spark,
+html.lite-mode .animate-flow-dash,
+html.lite-mode .animate-packet-drop {
+  animation: none !important;
 }
 
 .scrollbar-none::-webkit-scrollbar {
   display: none;
 }
+
 .scrollbar-none {
   -ms-overflow-style: none;
   scrollbar-width: none;

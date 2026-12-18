@@ -1,10 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Check, Compass, X } from 'lucide-react';
-
-type TabName = 'home' | 'perf' | 'space3d' | 'settings';
+import { BottomTab } from './TopHeader';
 
 interface GuideStep {
-  tab: TabName;
+  tab: BottomTab;
   targetId: string;
   title: string;
   description: string;
@@ -14,44 +13,44 @@ const STEPS: GuideStep[] = [
   {
     tab: 'home',
     targetId: 'topbar-area',
-    title: '1. Top Bar & Status Jaringan',
+    title: '1. Header Maskot & Mode Siang/Malam',
     description:
-      'Bagian ini menampilkan nama server, alamat IP atau Tailscale aktif, serta tombol cepat menuju profil dan pengaturan di sebelah kanan.',
+      'Bagian ini menampilkan maskot server, IP aktif (Tailscale atau LAN), tombol ganti Mode Siang/Malam, dan pintasan menuju Pengaturan.',
   },
   {
     tab: 'home',
     targetId: 'capsule-bar-area',
-    title: '2. Kapsul Status Server',
+    title: '2. Kartu Status & Telemetri Server',
     description:
-      'Geser ke samping untuk memantau beban CPU, suhu perangkat, pemakaian RAM, status jaringan, dan jam server secara sekilas.',
+      'Pantau mode koneksi (Direct Port atau Subdomain), status layanan, beban CPU, suhu, serta pemakaian RAM secara sekilas.',
   },
   {
     tab: 'home',
     targetId: 'app-grid-area',
-    title: '3. Daftar Aplikasi Seamless',
+    title: '3. Launcher Aplikasi Native',
     description:
-      'Ketuk salah satu kotak aplikasi untuk langsung membukanya lewat jembatan /p/nama-app/ di tab yang sama tanpa terlempar ke Safari.',
+      'Ketuk kartu aplikasi untuk membukanya di tab baru lewat Direct Port atau Subdomain tanpa konflik WebSocket maupun Service Worker.',
   },
   {
     tab: 'perf',
     targetId: 'perf-content-area',
-    title: '4. Tab Performa Server',
+    title: '4. Tab Performa & Grafik Histori',
     description:
-      'Di halaman ini Anda dapat memeriksa sisa ruang disk (/ dan USB), 3 proses terberat, dan uptime perangkat.',
+      'Lihat riwayat beban CPU (15 menit, 1 jam, 24 jam), kapasitas penyimpanan, uptime, load average, dan proses terberat server.',
   },
   {
     tab: 'settings',
     targetId: 'settings-admin-area',
-    title: '5. Akses Administrator & Bantuan',
+    title: '5. Kelola Webapp, Generator Proxy & Admin',
     description:
-      'Buka kunci Admin di bagian ini untuk menyinkronkan aplikasi nyata server, mengatur 3 pertanyaan reset sandi, dan mengelola sistem.',
+      'Tambah webapp dan salin konfigurasi Caddy/Nginx di Pengaturan, lalu buka kunci Admin di bawah jika ingin mengatur Mastermind v2 atau YAML.',
   },
 ];
 
 interface OnboardingGuideProps {
   open: boolean;
   onClose: () => void;
-  onNavigateTab: (tab: TabName) => void;
+  onNavigateTab: (tab: BottomTab) => void;
 }
 
 export function OnboardingGuide({ open, onClose, onNavigateTab }: OnboardingGuideProps) {
@@ -60,10 +59,37 @@ export function OnboardingGuide({ open, onClose, onNavigateTab }: OnboardingGuid
   const [cardRect, setCardRect] = useState<DOMRect | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
 
+  const finish = useCallback(async () => {
+    if (!localStorage.getItem('bumiayu_device_token')) {
+      try {
+        const res = await fetch('/api/device/register', { method: 'POST' });
+        const data = await res.json();
+        if (data.device_token) {
+          localStorage.setItem('bumiayu_device_token', data.device_token);
+        }
+      } catch {}
+    }
+    localStorage.setItem('bumiayu_hall_onboarded', 'true');
+    setStepIdx(0);
+    onNavigateTab('home');
+    onClose();
+  }, [onClose, onNavigateTab]);
+
   useEffect(() => {
     if (!open) return;
     setStepIdx(0);
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        finish();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, finish]);
 
   useEffect(() => {
     if (!open) return;
@@ -101,27 +127,9 @@ export function OnboardingGuide({ open, onClose, onNavigateTab }: OnboardingGuid
   const step = STEPS[stepIdx];
   const isLast = stepIdx === STEPS.length - 1;
 
-  const finish = async () => {
-    if (!localStorage.getItem('bumiayu_device_token')) {
-      try {
-        const res = await fetch('/api/device/register', { method: 'POST' });
-        const data = await res.json();
-        if (data.device_token) {
-          localStorage.setItem('bumiayu_device_token', data.device_token);
-        }
-      } catch {}
-    }
-    localStorage.setItem('bumiayu_hall_onboarded', 'true');
-    setStepIdx(0);
-    onNavigateTab('home');
-    onClose();
-  };
-
-  // Place card below target if target is in upper half, else above target
   const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
   const placeBelow = !targetRect || targetRect.top + targetRect.height / 2 < vh * 0.48;
 
-  // Compute SVG connector coordinates between step card and highlighted target
   let lineCoords: { x1: number; y1: number; x2: number; y2: number } | null = null;
   if (targetRect && cardRect) {
     const tx = targetRect.left + targetRect.width / 2;
@@ -144,26 +152,29 @@ export function OnboardingGuide({ open, onClose, onNavigateTab }: OnboardingGuid
   }
 
   return (
-    <div className="fixed inset-0 z-50 pointer-events-auto">
-      {/* Spotlight cutout around the real UI element */}
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="onboarding-step-title"
+      className="fixed inset-0 z-50 pointer-events-auto"
+    >
       {targetRect ? (
         <div
-          className="fixed rounded-2xl border-2 border-sky-400 pointer-events-none transition-all duration-300"
+          className="fixed rounded-card border-2 border-light-primary dark:border-dark-primary pointer-events-none transition-all duration-300"
           style={{
             top: Math.max(4, targetRect.top - 6),
             left: Math.max(4, targetRect.left - 6),
             width: targetRect.width + 12,
             height: targetRect.height + 12,
-            boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.72)',
+            boxShadow: '0 0 0 9999px rgba(14, 21, 17, 0.72)',
           }}
         />
       ) : (
-        <div className="fixed inset-0 bg-black/75 pointer-events-none" />
+        <div className="fixed inset-0 bg-[#0E1511]/75 pointer-events-none" />
       )}
 
-      {/* SVG Guide Line & Arrowhead */}
       {lineCoords && (
-        <svg className="fixed inset-0 w-full h-full pointer-events-none z-50">
+        <svg className="fixed inset-0 w-full h-full pointer-events-none z-50" aria-hidden="true">
           <defs>
             <marker
               id="guide-arrow"
@@ -173,7 +184,7 @@ export function OnboardingGuide({ open, onClose, onNavigateTab }: OnboardingGuid
               refY="4"
               orient="auto"
             >
-              <path d="M0,0 L8,4 L0,8 Z" fill="#38bdf8" />
+              <path d="M0,0 L8,4 L0,8 Z" fill="currentColor" />
             </marker>
           </defs>
           <line
@@ -181,7 +192,8 @@ export function OnboardingGuide({ open, onClose, onNavigateTab }: OnboardingGuid
             y1={lineCoords.y1}
             x2={lineCoords.x2}
             y2={lineCoords.y2}
-            stroke="#38bdf8"
+            stroke="currentColor"
+            className="text-light-primary dark:text-dark-primary"
             strokeWidth="2.5"
             strokeDasharray="5 4"
             markerEnd="url(#guide-arrow)"
@@ -189,10 +201,9 @@ export function OnboardingGuide({ open, onClose, onNavigateTab }: OnboardingGuid
         </svg>
       )}
 
-      {/* Floating Step Card */}
       <div
         ref={cardRef}
-        className="fixed left-1/2 -translate-x-1/2 w-[calc(100%-2rem)] max-w-sm bg-[#16181d] border border-sky-400/40 rounded-2xl p-5 shadow-2xl text-white z-50 transition-all duration-300"
+        className="cel-card fixed left-1/2 -translate-x-1/2 w-[calc(100%-2rem)] max-w-sm bg-light-surface dark:bg-dark-surface-container border-2 border-light-primary dark:border-dark-primary rounded-card p-card-padding text-light-on-surface dark:text-dark-on-surface z-50 transition-all duration-300"
         style={
           placeBelow
             ? {
@@ -207,29 +218,38 @@ export function OnboardingGuide({ open, onClose, onNavigateTab }: OnboardingGuid
               }
         }
       >
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2 text-sky-400 text-xs font-semibold">
-            <Compass className="w-4 h-4" />
-            <span>Langkah {stepIdx + 1} dari {STEPS.length}</span>
+        <div className="flex items-center justify-between mb-md">
+          <div className="flex items-center gap-xs text-light-primary dark:text-dark-primary font-label text-label-sm">
+            <Compass className="w-4 h-4" aria-hidden="true" />
+            <span>
+              Langkah {stepIdx + 1} dari {STEPS.length}
+            </span>
           </div>
           <button
+            type="button"
             onClick={finish}
-            className="text-white/50 hover:text-white p-1 transition"
-            aria-label="Lewati"
+            className="text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface p-1 rounded-sm"
+            aria-label="Lewati panduan"
           >
-            <X className="w-4 h-4" />
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
-        <h3 className="text-sm font-bold mb-1.5">{step.title}</h3>
-        <p className="text-xs text-white/75 leading-relaxed mb-4">{step.description}</p>
+        <h3 id="onboarding-step-title" className="font-card text-card-title mb-xs">
+          {step.title}
+        </h3>
+        <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed mb-lg">
+          {step.description}
+        </p>
 
-        <div className="flex items-center gap-1.5 mb-4">
+        <div className="flex items-center gap-1.5 mb-lg">
           {STEPS.map((_, idx) => (
             <span
               key={idx}
-              className={`h-1.5 rounded-full transition-all ${
-                idx === stepIdx ? 'w-6 bg-sky-400' : 'w-1.5 bg-white/20'
+              className={`h-1.5 rounded-pill transition-all ${
+                idx === stepIdx
+                  ? 'w-6 bg-light-primary dark:bg-dark-primary'
+                  : 'w-1.5 bg-light-outline-variant dark:bg-dark-outline-variant'
               }`}
             />
           ))}
@@ -237,27 +257,31 @@ export function OnboardingGuide({ open, onClose, onNavigateTab }: OnboardingGuid
 
         <div className="flex items-center justify-between">
           <button
+            type="button"
             onClick={finish}
-            className="text-xs text-white/55 hover:text-white transition"
+            className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
           >
             Lewati
           </button>
-          <div className="flex gap-2">
+          <div className="flex gap-sm">
             {stepIdx > 0 && (
               <button
+                type="button"
                 onClick={() => setStepIdx((i) => i - 1)}
-                className="px-3 py-1.5 text-xs rounded-lg bg-white/10 active:scale-95 transition"
+                className="min-h-[38px] px-md py-1.5 font-label text-label-sm rounded-pill bg-light-surface-container-low dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant active:scale-95 transition"
               >
                 Kembali
               </button>
             )}
             <button
+              type="button"
               onClick={() => (isLast ? finish() : setStepIdx((i) => i + 1))}
-              className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-sky-600 text-white flex items-center gap-1.5 active:scale-95 transition"
+              className="cel-card min-h-[38px] px-lg py-1.5 font-label text-label-sm rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary flex items-center gap-1.5 active:translate-y-[1px] transition"
             >
               {isLast ? (
                 <>
-                  <Check className="w-3.5 h-3.5" /> Mulai
+                  <Check className="w-4 h-4" aria-hidden="true" />
+                  <span>Mulai</span>
                 </>
               ) : (
                 'Lanjut'

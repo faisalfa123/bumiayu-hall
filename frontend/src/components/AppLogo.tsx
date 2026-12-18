@@ -6,7 +6,6 @@ interface AppLogoProps {
   tile: Pick<TileItem, 'name' | 'slug' | 'icon' | 'icon_url' | 'color'>;
   cacheBust?: number;
   variant?: 'tile' | 'compact';
-  accentHex?: string;
 }
 
 function getAppInitials(name: string): string {
@@ -26,12 +25,7 @@ function getAppInitials(name: string): string {
   return cleaned.slice(0, 2).toUpperCase();
 }
 
-export function AppLogo({
-  tile,
-  cacheBust,
-  variant = 'tile',
-  accentHex,
-}: AppLogoProps) {
+export function AppLogo({ tile, cacheBust, variant = 'tile' }: AppLogoProps) {
   const overrideUrl = tile.icon_url?.trim();
   const imgSrc = overrideUrl
     ? overrideUrl
@@ -43,27 +37,19 @@ export function AppLogo({
     setImgFailed(false);
   }, [imgSrc]);
 
-  if (!imgFailed) {
-    if (variant === 'compact') {
-      return (
-        <div className="w-8 h-8 rounded-lg bg-white/95 p-1 shadow-sm flex items-center justify-center shrink-0 overflow-hidden">
-          <img
-            src={imgSrc}
-            alt={tile.name}
-            loading="lazy"
-            decoding="async"
-            onError={() => setImgFailed(true)}
-            className="w-full h-full object-contain"
-          />
-        </div>
-      );
-    }
+  const boxSizeClass = variant === 'compact' ? 'w-9 h-9 rounded-sm p-1' : 'w-11 h-11 rounded-icon p-1.5';
+  const dim = variant === 'compact' ? 36 : 44;
 
+  if (!imgFailed) {
     return (
-      <div className="w-11 h-11 rounded-xl bg-white/95 p-1.5 shadow-sm flex items-center justify-center shrink-0 overflow-hidden">
+      <div
+        className={`${boxSizeClass} shrink-0 bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center overflow-hidden`}
+      >
         <img
           src={imgSrc}
-          alt={tile.name}
+          alt=""
+          width={dim}
+          height={dim}
           loading="lazy"
           decoding="async"
           onError={() => setImgFailed(true)}
@@ -73,45 +59,25 @@ export function AppLogo({
     );
   }
 
-  const accent = accentHex || tile.color || '#38bdf8';
-
   if (isKnownAppIcon(tile.icon)) {
-    if (variant === 'compact') {
-      return (
-        <div
-          className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
-          style={{ backgroundColor: `${accent}22`, color: accent }}
-        >
-          <AppIcon name={tile.icon} className="w-4 h-4" />
-        </div>
-      );
-    }
     return (
       <div
-        className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0"
-        style={{ backgroundColor: `${accent}22`, color: accent }}
+        className={`${boxSizeClass} shrink-0 bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center text-light-primary dark:text-dark-primary`}
       >
-        <AppIcon name={tile.icon} className="w-5 h-5" />
+        <AppIcon
+          name={tile.icon}
+          className={variant === 'compact' ? 'w-4 h-4' : 'w-[22px] h-[22px]'}
+        />
       </div>
     );
   }
 
   const initials = getAppInitials(tile.name);
-  if (variant === 'compact') {
-    return (
-      <div
-        className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 text-[11px] font-bold"
-        style={{ backgroundColor: `${accent}22`, color: accent }}
-      >
-        {initials}
-      </div>
-    );
-  }
-
   return (
     <div
-      className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 text-sm font-bold"
-      style={{ backgroundColor: `${accent}22`, color: accent }}
+      className={`${boxSizeClass} shrink-0 bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-center font-title font-bold text-light-primary dark:text-dark-primary ${
+        variant === 'compact' ? 'text-xs' : 'text-sm'
+      }`}
     >
       {initials}
     </div>

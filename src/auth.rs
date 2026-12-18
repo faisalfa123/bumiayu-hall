@@ -56,6 +56,21 @@ pub fn generate_token() -> String {
     bytes.iter().map(|b| format!("{:02x}", b)).collect()
 }
 
+pub fn save_secrets(path: &str, secrets: &SecretsConfig) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(secrets).map_err(|e| e.to_string())?;
+    fs::write(path, json).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(path) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o600);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+    Ok(())
+}
+
 pub fn load_or_create_secrets(path: &str) -> SecretsConfig {
     if Path::new(path).exists() {
         if let Ok(content) = fs::read_to_string(path) {
@@ -70,8 +85,6 @@ pub fn load_or_create_secrets(path: &str) -> SecretsConfig {
         admin_session_token: generate_token(),
         security_questions: Vec::new(),
     };
-    if let Ok(json) = serde_json::to_string_pretty(&default_sec) {
-        let _ = fs::write(path, json);
-    }
+    let _ = save_secrets(path, &default_sec);
     default_sec
 }

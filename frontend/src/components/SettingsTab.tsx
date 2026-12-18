@@ -1,107 +1,190 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  Activity,
   BookOpen,
+  Check,
   ChevronDown,
   ChevronUp,
   Compass,
+  Copy,
   KeyRound,
   Lock,
+  Minus,
   Plus,
   RefreshCw,
   Save,
   ShieldCheck,
-  Trash2,
   Unlock,
 } from 'lucide-react';
-import { AppConfig, MastermindConnectionStatus, SystemInfo, TileItem } from '../types';
+import {
+  AppConfig,
+  MastermindConnectionStatus,
+  ReverseProxyConfig,
+  SystemCapsule,
+  SystemInfo,
+  TileItem,
+} from '../types';
+import { buildSslipDomain, generateCaddyfile, generateNginxConfig } from '../utils/proxyConfigGen';
+import { normalizeTargetUrl, resolveAppUrl } from '../utils/urlResolver';
 import { AppLogo } from './AppLogo';
 
 interface SettingsTabProps {
   config: AppConfig;
+  capsule?: SystemCapsule;
   systemInfo: SystemInfo | null;
   mastermindStatus?: MastermindConnectionStatus | null;
-  adminToken?: string | null;
+  adminToken: string | null;
   isAdmin: boolean;
-  cardClass: string;
   userName: string;
   avatarUrl: string;
-  themePreset: string;
+  isDark: boolean;
+  liteMode: boolean;
+  autoRefresh: boolean;
   iconCacheBust?: number;
-  accentHex?: string;
-  onIconsRefreshed?: () => void;
+  onToggleTheme: () => void;
+  onToggleLiteMode: () => void;
+  onToggleAutoRefresh: () => void;
   onChangeUserName: (name: string) => void;
   onChangeAvatarUrl: (url: string) => void;
-  onSelectTheme: (preset: string) => void;
-  onSaveConfig: (cfg: AppConfig) => Promise<void>;
+  onSaveConfig: (cfg: AppConfig, tokenOverride?: string | null) => Promise<boolean>;
   onSyncServerApps: () => Promise<void>;
+  onIconsRefreshed: () => void;
+  onReloadAll: () => Promise<void>;
   onReplayGuide: () => void;
   onAdminLogin: (password: string) => Promise<string | null>;
   onLockAdmin: () => void;
-  onServerAction: (action: string, rootPassword: string) => Promise<boolean>;
 }
 
-const THEME_OPTIONS = [
-  { id: 'slate', label: 'Slate Dark', hex: '#38bdf8' },
-  { id: 'matcha', label: 'Matcha Forest', hex: '#34d399' },
-  { id: 'teak', label: 'Central Java Teak', hex: '#f59e0b' },
-  { id: 'hokkaido', label: 'Hokkaido Snow', hex: '#0284c7' },
-];
+function ToggleSwitch({
+  id,
+  checked,
+  label,
+  description,
+  onToggle,
+}: {
+  id: string;
+  checked: boolean;
+  label: string;
+  description: string;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-md px-card-padding py-md">
+      <div className="min-w-0">
+        <label
+          htmlFor={id}
+          className="block font-card text-card-title text-light-on-surface dark:text-dark-on-surface cursor-pointer"
+        >
+          {label}
+        </label>
+        <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant mt-xs">
+          {description}
+        </p>
+      </div>
+      <button
+        id={id}
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        onClick={onToggle}
+        className={`shrink-0 relative inline-flex h-6 w-11 items-center rounded-pill border transition-colors duration-filter-switch ease-filter-switch focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary ${
+          checked
+            ? 'bg-light-primary dark:bg-dark-primary border-light-primary dark:border-dark-primary'
+            : 'bg-light-surface-container-high dark:bg-dark-surface-container-high border-light-outline-variant dark:border-dark-outline-variant'
+        }`}
+      >
+        <span
+          className={`inline-block h-4 w-4 rounded-full transition-transform duration-filter-switch ease-filter-switch ${
+            checked
+              ? 'translate-x-6 bg-light-on-primary dark:bg-dark-on-primary'
+              : 'translate-x-1 bg-light-on-surface-variant dark:bg-dark-on-surface-variant'
+          }`}
+        />
+      </button>
+    </div>
+  );
+}
 
 export function SettingsTab({
   config,
+  capsule,
   systemInfo,
   mastermindStatus,
   adminToken,
   isAdmin,
-  cardClass,
   userName,
   avatarUrl,
-  themePreset,
+  isDark,
+  liteMode,
+  autoRefresh,
   iconCacheBust,
-  accentHex,
-  onIconsRefreshed,
+  onToggleTheme,
+  onToggleLiteMode,
+  onToggleAutoRefresh,
   onChangeUserName,
   onChangeAvatarUrl,
-  onSelectTheme,
   onSaveConfig,
   onSyncServerApps,
+  onIconsRefreshed,
+  onReloadAll,
   onReplayGuide,
   onAdminLogin,
   onLockAdmin,
-  onServerAction,
 }: SettingsTabProps) {
-  const [adminPassword, setAdminPassword] = useState('');
-  const [loginError, setLoginError] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
+  const [pingResult, setPingResult] = useState<string>('Siap diuji');
+  const [pinging, setPinging] = useState(false);
+
+  // App management
+  const [appName, setAppName] = useState('');
+  const [appTarget, setAppTarget] = useState('');
+  const [appPublicUrl, setAppPublicUrl] = useState('');
+  const [appCategory, setAppCategory] = useState('Server Lokal');
   const [syncing, setSyncing] = useState(false);
   const [refreshingIcons, setRefreshingIcons] = useState(false);
 
-  // Mastermind v2 Bridge Settings
+  // Reverse Proxy & Generator
+  const initialRp: ReverseProxyConfig = config.reverse_proxy ?? {
+    enabled: false,
+    engine: 'caddy',
+    base_domain: '',
+    scheme: 'https',
+  };
+  const [rpEnabled, setRpEnabled] = useState(initialRp.enabled);
+  const [rpEngine, setRpEngine] = useState<'caddy' | 'nginx'>(
+    initialRp.engine === 'nginx' ? 'nginx' : 'caddy'
+  );
+  const [rpScheme, setRpScheme] = useState<'https' | 'http'>(
+    initialRp.scheme === 'http' ? 'http' : 'https'
+  );
+  const [rpDomain, setRpDomain] = useState(initialRp.base_domain || '');
+  const [copiedProxy, setCopiedProxy] = useState(false);
+
+  // System actions
+  const [cacheDone, setCacheDone] = useState(false);
+  const [reloading, setReloading] = useState(false);
+
+  // Admin auth
+  const [adminPassword, setAdminPassword] = useState('');
+  const [loginError, setLoginError] = useState('');
+
+  // Mastermind v2 Bridge Settings (Admin)
   const [mmUrl, setMmUrl] = useState(config.mastermind_api_url || 'https://127.0.0.1:8443');
   const [mmToken, setMmToken] = useState(config.mastermind_bridge_token || '');
   const [mmInsecure, setMmInsecure] = useState(Boolean(config.mastermind_insecure_tls));
   const [mmLocalScan, setMmLocalScan] = useState(Boolean(config.enable_local_port_scan));
   const [testingMm, setTestingMm] = useState(false);
 
-  // Manual App Add form
-  const [appName, setAppName] = useState('');
-  const [appTarget, setAppTarget] = useState('http://127.0.0.1:');
-  const [appCategory, setAppCategory] = useState('Server');
-
-  // Collapsible YAML editor
+  // YAML Editor (Admin)
   const [showYaml, setShowYaml] = useState(false);
   const [yamlText, setYamlText] = useState('');
+  const [yamlError, setYamlError] = useState('');
 
-  // Root action inline confirmation (replaces window.prompt)
-  const [pendingAction, setPendingAction] = useState<string | null>(null);
-  const [rootPwdInput, setRootPwdInput] = useState('');
-
-  // Password change
+  // Password Change & 3-Question Reset (Admin)
   const [pwdRole, setPwdRole] = useState<'admin' | 'root'>('admin');
   const [curPwd, setCurPwd] = useState('');
   const [newPwd, setNewPwd] = useState('');
 
-  // 3-Question Admin Password Reset
   const [showResetBox, setShowResetBox] = useState(false);
   const [recoveryConfigured, setRecoveryConfigured] = useState(false);
   const [recoveryQuestions, setRecoveryQuestions] = useState<string[]>([
@@ -121,6 +204,20 @@ export function SettingsTab({
   const [setupAnswers, setSetupAnswers] = useState<[string, string, string]>(['', '', '']);
 
   useEffect(() => {
+    const nextRp = config.reverse_proxy;
+    if (nextRp) {
+      setRpEnabled(Boolean(nextRp.enabled));
+      setRpEngine(nextRp.engine === 'nginx' ? 'nginx' : 'caddy');
+      setRpScheme(nextRp.scheme === 'http' ? 'http' : 'https');
+      setRpDomain(nextRp.base_domain || '');
+    }
+    setMmUrl(config.mastermind_api_url || 'https://127.0.0.1:8443');
+    setMmToken(config.mastermind_bridge_token || '');
+    setMmInsecure(Boolean(config.mastermind_insecure_tls));
+    setMmLocalScan(Boolean(config.enable_local_port_scan));
+  }, [config]);
+
+  useEffect(() => {
     fetch('/api/auth/recovery-questions')
       .then((r) => r.json())
       .then((data) => {
@@ -134,28 +231,116 @@ export function SettingsTab({
   }, [isAdmin]);
 
   useEffect(() => {
-    if (isAdmin && showYaml) {
-      fetch('/api/config/yaml')
-        .then((r) => r.text())
+    if (isAdmin && showYaml && adminToken) {
+      setYamlError('');
+      fetch('/api/config/yaml', {
+        headers: { 'X-Admin-Token': adminToken },
+      })
+        .then(async (r) => {
+          if (!r.ok) throw new Error(await r.text());
+          return r.text();
+        })
         .then(setYamlText)
-        .catch(() => {});
+        .catch((e) => setYamlError(String(e)));
     }
-  }, [isAdmin, showYaml, config]);
+  }, [isAdmin, showYaml, adminToken, config]);
 
   const flash = (msg: string) => {
     setStatusMsg(msg);
-    setTimeout(() => setStatusMsg(''), 3000);
+    setTimeout(() => setStatusMsg(''), 3500);
   };
 
-  const handleUnlock = async (e: React.FormEvent) => {
+  const hostname = capsule?.hostname || 'Server';
+  const tailscaleIp = capsule?.tailscale_ip || systemInfo?.tailscale_ip;
+  const lanIp = capsule?.lan_ip || systemInfo?.lan_ip;
+  const ipDisplay = tailscaleIp || lanIp || window.location.hostname;
+  const activePort = capsule?.active_port ?? systemInfo?.active_port ?? 1001;
+  const version = capsule?.version || systemInfo?.version || '0.11.00';
+
+  const generatedProxyConfig = useMemo(() => {
+    const input = {
+      baseDomain: rpDomain,
+      scheme: rpScheme,
+      hallPort: activePort,
+      tiles: config.tiles,
+    };
+    return rpEngine === 'nginx' ? generateNginxConfig(input) : generateCaddyfile(input);
+  }, [rpDomain, rpScheme, rpEngine, activePort, config.tiles]);
+
+  const categoryCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const t of config.tiles) {
+      const cat = t.category?.trim() || 'Lainnya';
+      map.set(cat, (map.get(cat) || 0) + 1);
+    }
+    return Array.from(map.entries());
+  }, [config.tiles]);
+
+  const handlePingTest = async () => {
+    setPinging(true);
+    const start = performance.now();
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      const elapsed = Math.max(1, Math.round(performance.now() - start));
+      if (res.ok) {
+        setPingResult(`${elapsed} ms`);
+      } else {
+        setPingResult(`HTTP ${res.status}`);
+      }
+    } catch {
+      setPingResult('Gagal terhubung');
+    } finally {
+      setPinging(false);
+    }
+  };
+
+  const handleAddApp = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLoginError('');
-    const err = await onAdminLogin(adminPassword);
-    if (err) {
-      setLoginError(err);
+    const trimmedName = appName.trim();
+    const normalizedTarget = normalizeTargetUrl(appTarget);
+    if (!trimmedName || !normalizedTarget) {
+      flash('Isi nama aplikasi dan alamat IP:Port.');
+      return;
+    }
+
+    const baseSlug =
+      trimmedName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || `app-${Date.now()}`;
+    const slugExists = config.tiles.some((t) => t.slug === baseSlug);
+    const slug = slugExists ? `${baseSlug}-${Date.now().toString().slice(-4)}` : baseSlug;
+
+    const newTile: TileItem = {
+      id: `${slug}-${Date.now()}`,
+      name: trimmedName,
+      slug,
+      target_url: normalizedTarget,
+      public_url: appPublicUrl.trim() ? normalizeTargetUrl(appPublicUrl) : null,
+      icon: 'globe',
+      color: '#076453',
+      size: 'medium',
+      category: appCategory.trim() || 'Server Lokal',
+    };
+
+    const ok = await onSaveConfig({ ...config, tiles: [...config.tiles, newTile] });
+    if (ok) {
+      setAppName('');
+      setAppTarget('');
+      setAppPublicUrl('');
+      flash(`"${newTile.name}" ditambahkan.`);
     } else {
-      setAdminPassword('');
-      flash('Mode Admin dibuka.');
+      flash('Gagal menyimpan aplikasi.');
+    }
+  };
+
+  const handleRemoveTile = async (id: string) => {
+    const ok = await onSaveConfig({
+      ...config,
+      tiles: config.tiles.filter((t) => t.id !== id),
+    });
+    if (ok) {
+      flash('Aplikasi dihapus.');
     }
   };
 
@@ -172,80 +357,101 @@ export function SettingsTab({
   const handleRefreshIcons = async () => {
     setRefreshingIcons(true);
     try {
-      const tok = adminToken || localStorage.getItem('bumiayu_admin_token') || '';
-      const res = await fetch('/api/apps/icons/refresh', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ admin_token: tok }),
-      });
+      const res = await fetch('/api/apps/icons/refresh', { method: 'POST' });
       if (res.ok) {
         const data = await res.json();
         flash(`Ikon aplikasi dimuat ulang (${data.refreshed}/${data.total}).`);
-        onIconsRefreshed?.();
+        onIconsRefreshed();
       } else {
-        flash(`Gagal memuat ulang ikon (${res.status}): ${await res.text()}`);
+        flash(`Gagal memuat ulang ikon (${res.status}).`);
       }
     } catch (e) {
-      flash(`Error memuat ulang ikon: ${String(e)}`);
+      flash(`Gagal memuat ulang ikon: ${String(e)}`);
     } finally {
       setRefreshingIcons(false);
     }
   };
 
-  const handleAddManualApp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!appName.trim() || !appTarget.trim()) return;
-    const slug = appName
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '') || `app-${Date.now()}`;
-    const newTile: TileItem = {
-      id: `${slug}-${Date.now()}`,
-      name: appName.trim(),
-      slug,
-      target_url: appTarget.trim(),
-      icon: 'globe',
-      color: '#38bdf8',
-      size: 'medium',
-      category: appCategory.trim() || 'Server',
+  const handleSaveReverseProxy = async () => {
+    const nextRp: ReverseProxyConfig = {
+      enabled: rpEnabled,
+      engine: rpEngine,
+      base_domain: rpDomain.trim().replace(/^\.+|\.+$/g, ''),
+      scheme: rpScheme,
     };
-    await onSaveConfig({ ...config, tiles: [...config.tiles, newTile] });
-    setAppName('');
-    setAppTarget('http://127.0.0.1:');
-    flash(`"${newTile.name}" ditambahkan.`);
+    const ok = await onSaveConfig({ ...config, reverse_proxy: nextRp });
+    flash(
+      ok
+        ? nextRp.enabled && nextRp.base_domain
+          ? `Mode Subdomain (${nextRp.base_domain}) disimpan.`
+          : 'Pengaturan Reverse Proxy disimpan (mode Direct Port aktif).'
+        : 'Gagal menyimpan pengaturan proxy.'
+    );
   };
 
-  const handleRemoveTile = async (id: string) => {
-    await onSaveConfig({
-      ...config,
-      tiles: config.tiles.filter((t) => t.id !== id),
-    });
-    flash('Aplikasi dihapus.');
+  const handleCopyProxyConfig = async () => {
+    try {
+      await navigator.clipboard.writeText(generatedProxyConfig);
+      setCopiedProxy(true);
+      setTimeout(() => setCopiedProxy(false), 1800);
+    } catch {
+      flash('Salin manual dari kotak konfigurasi di atas.');
+    }
+  };
+
+  const handleClearCache = async () => {
+    try {
+      if ('caches' in window) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+      await fetch('/api/cache/clear', { method: 'POST' });
+      onIconsRefreshed();
+      setCacheDone(true);
+      setTimeout(() => setCacheDone(false), 1600);
+      flash('Cache browser & ikon dibersihkan.');
+    } catch {
+      flash('Gagal membersihkan cache.');
+    }
+  };
+
+  const handleReloadData = async () => {
+    setReloading(true);
+    try {
+      await onReloadAll();
+      flash('Data server dimuat ulang.');
+    } finally {
+      setTimeout(() => setReloading(false), 400);
+    }
+  };
+
+  const handleUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError('');
+    const err = await onAdminLogin(adminPassword);
+    if (err) {
+      setLoginError(err);
+    } else {
+      setAdminPassword('');
+      flash('Mode Admin dibuka.');
+    }
   };
 
   const handleSaveYaml = async () => {
+    if (!adminToken) return;
     const res = await fetch('/api/config/yaml', {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Token': adminToken,
+      },
       body: JSON.stringify({ yaml: yamlText }),
     });
     if (res.ok) {
       flash('YAML disimpan.');
-      window.location.reload();
+      await onReloadAll();
     } else {
       flash(await res.text());
-    }
-  };
-
-  const handleConfirmRootAction = async () => {
-    if (!pendingAction) return;
-    const ok = await onServerAction(pendingAction, rootPwdInput);
-    if (ok) {
-      flash(`Aksi "${pendingAction}" dikirim.`);
-      setPendingAction(null);
-      setRootPwdInput('');
-    } else {
-      flash('Sandi Root salah.');
     }
   };
 
@@ -253,7 +459,11 @@ export function SettingsTab({
     const res = await fetch('/api/auth/change-password', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role: pwdRole, current_password: curPwd, new_password: newPwd }),
+      body: JSON.stringify({
+        role: pwdRole,
+        current_password: curPwd,
+        new_password: newPwd,
+      }),
     });
     if (res.ok) {
       flash(`Sandi ${pwdRole} berhasil diubah.`);
@@ -264,110 +474,537 @@ export function SettingsTab({
     }
   };
 
-  return (
-    <div className="space-y-4 animate-fade-up pb-6">
-      <div className="flex items-center justify-between">
-        <h2 className="text-base font-bold">Pengaturan</h2>
-        <span className="text-[11px] font-mono opacity-55">
-          v{systemInfo?.version ?? '0.7.00'} · Port {systemInfo?.active_port ?? 1001}
-        </span>
-      </div>
+  const inputClass =
+    'w-full bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant rounded-input px-md py-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:outline-none focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary';
 
+  return (
+    <main className="flex flex-col gap-section-gap pb-4">
       {statusMsg && (
-        <div className="px-3.5 py-2.5 rounded-xl bg-sky-500/15 border border-sky-500/30 text-xs text-sky-300">
+        <div
+          role="status"
+          className="px-lg py-md rounded-card bg-light-surface-container dark:bg-dark-surface-container border border-light-primary dark:border-dark-primary font-body text-body-md text-light-primary dark:text-dark-primary"
+        >
           {statusMsg}
         </div>
       )}
 
-      {/* Section 1: Profil & Tema (Semua Pengguna) */}
-      <section className={`p-4 rounded-2xl border space-y-3.5 ${cardClass}`}>
-        <div className="text-xs font-semibold uppercase tracking-wider opacity-60">
-          Profil & Tampilan
+      {/* 1. Node Identity Card */}
+      <section
+        aria-label="Identitas node server"
+        className="animate-anime-pop cel-card bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant rounded-card p-card-padding flex flex-col gap-md"
+      >
+        <div className="flex items-start justify-between gap-sm">
+          <div className="min-w-0">
+            <h2 className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface truncate">
+              Node · {hostname}
+            </h2>
+            <p className="font-mono text-telemetry-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mt-xs truncate">
+              {ipDisplay} · {tailscaleIp ? 'Tailscale Mesh' : 'LAN'} · v{version} (:{activePort})
+            </p>
+          </div>
+          <span
+            role="status"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shrink-0"
+          >
+            <span className="w-2 h-2 rounded-full bg-status-live animate-live-breathe" aria-hidden="true" />
+            <span className="font-label text-label-sm text-light-primary dark:text-dark-primary">
+              Live
+            </span>
+          </span>
         </div>
 
-        <div className="grid grid-cols-1 gap-2.5">
-          <div>
-            <label className="block text-[11px] opacity-65 mb-1">Nama Tampilan</label>
-            <input
-              type="text"
-              value={userName}
-              onChange={(e) => onChangeUserName(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-black/20 border border-white/10 text-xs focus:outline-none focus:border-sky-500"
-            />
-          </div>
-          <div>
-            <label className="block text-[11px] opacity-65 mb-1">URL Foto Profil</label>
-            <input
-              type="text"
-              value={avatarUrl}
-              onChange={(e) => onChangeAvatarUrl(e.target.value)}
-              placeholder="https://..."
-              className="w-full px-3 py-2 rounded-xl bg-black/20 border border-white/10 text-xs focus:outline-none focus:border-sky-500"
-            />
-          </div>
-        </div>
+        <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          Setiap webapp dibuka langsung di tab baru dengan origin terisolasi (Direct Port atau
+          Subdomain), menjaga WebSocket dan Service Worker berjalan penuh.
+        </p>
 
-        <div>
-          <label className="block text-[11px] opacity-65 mb-1.5">Tema Warna</label>
-          <div className="grid grid-cols-2 gap-2">
-            {THEME_OPTIONS.map((t) => {
-              const active = themePreset === t.id;
-              return (
-                <button
-                  key={t.id}
-                  onClick={() => onSelectTheme(t.id)}
-                  className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-medium text-left transition active:scale-95 ${
-                    active ? 'border-sky-500 bg-sky-500/10' : 'border-white/10 bg-white/5'
-                  }`}
+        <div className="flex items-center gap-sm">
+          <button
+            type="button"
+            onClick={handlePingTest}
+            disabled={pinging}
+            className="cel-card inline-flex items-center justify-center gap-xs min-h-[42px] px-lg py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary active:translate-y-[2px] transition-[transform,colors] duration-press ease-press disabled:opacity-60"
+          >
+            <Activity className="w-4 h-4" aria-hidden="true" />
+            <span>{pinging ? 'Menguji...' : 'Uji Koneksi'}</span>
+          </button>
+          <span className="font-mono text-telemetry-mono-sm text-light-primary dark:text-dark-primary tabular-nums">
+            {pingResult}
+          </span>
+        </div>
+      </section>
+
+      {/* 2. Display Preferences & Profile */}
+      <section aria-label="Preferensi tampilan" className="flex flex-col gap-md">
+        <h2 className="font-label text-section-label uppercase text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          Preferensi Tampilan
+        </h2>
+
+        <div className="bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-card divide-y divide-light-outline-variant dark:divide-dark-outline-variant overflow-hidden">
+          <ToggleSwitch
+            id="switch-dark-mode"
+            checked={isDark}
+            label="Mode Gelap (Dark Mode)"
+            description="Ganti antara tema siang cerah dan malam hutan"
+            onToggle={onToggleTheme}
+          />
+          <ToggleSwitch
+            id="switch-lite-mode"
+            checked={liteMode}
+            label="Mode Ringan (~2 GB RAM)"
+            description="Hentikan animasi dekoratif untuk efisiensi maksimal"
+            onToggle={onToggleLiteMode}
+          />
+          <ToggleSwitch
+            id="switch-auto-refresh"
+            checked={autoRefresh}
+            label="Auto-refresh Telemetri"
+            description="Perbarui CPU, RAM, dan status tiap 10 detik"
+            onToggle={onToggleAutoRefresh}
+          />
+
+          <div className="p-card-padding space-y-md">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-sm">
+              <div>
+                <label
+                  htmlFor="profile-name-input"
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
                 >
-                  <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: t.hex }} />
-                  <span className="truncate">{t.label}</span>
-                </button>
-              );
-            })}
+                  Nama Tampilan
+                </label>
+                <input
+                  id="profile-name-input"
+                  type="text"
+                  value={userName}
+                  onChange={(e) => onChangeUserName(e.target.value)}
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="profile-avatar-input"
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  URL Foto Profil (opsional)
+                </label>
+                <input
+                  id="profile-avatar-input"
+                  type="url"
+                  value={avatarUrl}
+                  onChange={(e) => onChangeAvatarUrl(e.target.value)}
+                  placeholder="Kosongkan untuk maskot kuro"
+                  className={inputClass}
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onReplayGuide}
+              className="cel-card w-full min-h-[44px] px-lg py-sm rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface flex items-center justify-center gap-xs hover:border-light-primary dark:hover:border-dark-primary active:translate-y-[2px] transition-[transform,colors] duration-press"
+            >
+              <Compass className="w-4 h-4 text-light-primary dark:text-dark-primary" aria-hidden="true" />
+              <span>Mulai Tutorial Langkah Demi Langkah</span>
+            </button>
           </div>
         </div>
       </section>
 
-      {/* Section 2: Bantuan & Panduan Penggunaan (Semua Pengguna) */}
-      <section className={`p-4 rounded-2xl border space-y-3 ${cardClass}`}>
-        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider opacity-60">
-          <BookOpen className="w-3.5 h-3.5" />
-          <span>Bantuan & Cara Penggunaan</span>
+      {/* 3. Kelola Webapps (Open directly) */}
+      <section aria-label="Kelola webapps" className="flex flex-col gap-md">
+        <div className="flex items-center justify-between gap-sm">
+          <h2 className="font-label text-section-label uppercase text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            Kelola Webapps
+          </h2>
+          <span className="font-mono text-telemetry-mono-sm text-light-primary dark:text-dark-primary tabular-nums">
+            {config.tiles.length} terdaftar
+          </span>
         </div>
 
-        <p className="text-xs opacity-75 leading-relaxed">
-          <strong>Bumiayu Hall</strong> bekerja sebagai jembatan aplikasi web di server Anda. Setiap
-          layanan diakses melalui jalur aman <code className="px-1 py-0.5 rounded bg-white/10">/p/nama-app/</code> sehingga
-          tetap berada di satu domain dan tidak melempar Anda keluar dari PWA iPhone.
-        </p>
+        <div className="cel-card bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-card p-card-padding flex flex-col gap-md">
+          <form onSubmit={handleAddApp} className="flex flex-col gap-sm">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-sm">
+              <div>
+                <label
+                  htmlFor="webapp-name-input"
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Nama Webapp
+                </label>
+                <input
+                  id="webapp-name-input"
+                  type="text"
+                  value={appName}
+                  onChange={(e) => setAppName(e.target.value)}
+                  placeholder="Nama (mis. Senandung)"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="webapp-endpoint-input"
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Alamat IP dan Port
+                </label>
+                <input
+                  id="webapp-endpoint-input"
+                  type="text"
+                  value={appTarget}
+                  onChange={(e) => setAppTarget(e.target.value)}
+                  placeholder="127.0.0.1:4533"
+                  className={`${inputClass} font-mono text-telemetry-mono-sm`}
+                />
+              </div>
+            </div>
 
-        <ol className="text-xs opacity-75 space-y-1.5 list-decimal list-inside">
-          <li>Ketuk kartu aplikasi di tab <strong>Home</strong> untuk membukanya secara langsung.</li>
-          <li>Pantau CPU, RAM, Disk, dan proses aktif di tab <strong>Performa</strong>.</li>
-          <li>Buka kunci Admin di bawah jika ingin menambah, menghapus, atau menyinkronkan layanan server.</li>
-        </ol>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-sm">
+              <div>
+                <label
+                  htmlFor="webapp-public-input"
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  URL Publik Kustom (opsional)
+                </label>
+                <input
+                  id="webapp-public-input"
+                  type="text"
+                  value={appPublicUrl}
+                  onChange={(e) => setAppPublicUrl(e.target.value)}
+                  placeholder="https://musik.domain.com"
+                  className={`${inputClass} font-mono text-telemetry-mono-sm`}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="webapp-cat-select"
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Kategori Server
+                </label>
+                <div className="flex items-center gap-sm">
+                  <select
+                    id="webapp-cat-select"
+                    value={appCategory}
+                    onChange={(e) => setAppCategory(e.target.value)}
+                    className="flex-1 bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant rounded-input px-md py-sm font-label text-label-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary dark:focus:border-dark-primary"
+                  >
+                    <option value="Server Lokal">Server Lokal</option>
+                    <option value="Server MA">Server MA</option>
+                    <option value="Server Home">Server Home</option>
+                  </select>
+
+                  <button
+                    type="submit"
+                    className="cel-card shrink-0 inline-flex items-center justify-center gap-xs min-h-[40px] px-lg py-sm rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary active:translate-y-[2px] transition-[transform,colors] duration-press ease-press"
+                  >
+                    <Plus className="w-4 h-4" aria-hidden="true" />
+                    <span>Tambah</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </form>
+
+          <div className="flex flex-wrap items-center gap-sm pt-xs">
+            <button
+              type="button"
+              onClick={handleSync}
+              disabled={syncing}
+              className="cel-card inline-flex items-center gap-xs min-h-[38px] px-md py-1.5 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-primary dark:text-dark-primary active:translate-y-[1px] disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{syncing ? 'Menyinkronkan...' : 'Sinkronkan Aplikasi'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleRefreshIcons}
+              disabled={refreshingIcons}
+              className="cel-card inline-flex items-center gap-xs min-h-[38px] px-md py-1.5 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface active:translate-y-[1px] disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${refreshingIcons ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{refreshingIcons ? 'Memuat...' : 'Muat Ulang Ikon'}</span>
+            </button>
+          </div>
+
+          <div className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant border-t border-light-outline-variant dark:border-dark-outline-variant">
+            {config.tiles.length === 0 ? (
+              <p className="py-md text-center font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Belum ada aplikasi terdaftar. Tambah manual atau klik Sinkronkan Aplikasi.
+              </p>
+            ) : (
+              config.tiles.map((t) => {
+                const resolved = resolveAppUrl(t, config.reverse_proxy);
+                return (
+                  <div key={t.id} className="flex items-center justify-between gap-sm py-sm">
+                    <div className="flex items-center gap-sm min-w-0">
+                      <AppLogo tile={t} cacheBust={iconCacheBust} variant="compact" />
+                      <div className="min-w-0">
+                        <p className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface truncate">
+                          {t.name}
+                        </p>
+                        <p className="font-mono text-telemetry-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                          {resolved.displayLabel} · {t.category}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveTile(t.id)}
+                      aria-label={`Kurangi ${t.name}`}
+                      className="shrink-0 inline-flex items-center justify-center w-9 h-9 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-tertiary dark:hover:text-dark-tertiary hover:border-light-tertiary dark:hover:border-dark-tertiary active:scale-[0.92] transition-[transform,colors] duration-press"
+                    >
+                      <Minus className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* 4. Reverse Proxy & Subdomain Generator */}
+      <section aria-label="Reverse proxy dan generator config" className="flex flex-col gap-md">
+        <div className="flex items-center justify-between gap-sm">
+          <h2 className="font-label text-section-label uppercase text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            Reverse Proxy &amp; Subdomain
+          </h2>
+          {systemInfo && systemInfo.detected_web_servers.length > 0 && (
+            <span className="font-mono text-telemetry-mono-sm text-light-primary dark:text-dark-primary">
+              Terdeteksi: {systemInfo.detected_web_servers.join(', ')}
+            </span>
+          )}
+        </div>
+
+        <div className="cel-card bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-card overflow-hidden">
+          <ToggleSwitch
+            id="switch-reverse-proxy"
+            checked={rpEnabled}
+            label="Aktifkan Mode Subdomain"
+            description="Jika nonaktif, aplikasi otomatis dibuka lewat Direct Port"
+            onToggle={() => setRpEnabled((v) => !v)}
+          />
+
+          <div className="p-card-padding border-t border-light-outline-variant dark:border-dark-outline-variant space-y-md">
+            <div className="grid grid-cols-2 gap-sm">
+              <div>
+                <span className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs">
+                  Engine Proxy
+                </span>
+                <div className="grid grid-cols-2 gap-xs">
+                  {(['caddy', 'nginx'] as const).map((eng) => (
+                    <button
+                      key={eng}
+                      type="button"
+                      onClick={() => setRpEngine(eng)}
+                      className={`min-h-[38px] rounded-input font-label text-label-sm border transition-colors ${
+                        rpEngine === eng
+                          ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary border-light-primary dark:border-dark-primary'
+                          : 'bg-light-surface dark:bg-dark-surface text-light-on-surface-variant dark:text-dark-on-surface-variant border-light-outline-variant dark:border-dark-outline-variant'
+                      }`}
+                    >
+                      {eng === 'caddy' ? 'Caddy' : 'Nginx'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <span className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs">
+                  Protokol Subdomain
+                </span>
+                <div className="grid grid-cols-2 gap-xs">
+                  {(['https', 'http'] as const).map((sch) => (
+                    <button
+                      key={sch}
+                      type="button"
+                      onClick={() => setRpScheme(sch)}
+                      className={`min-h-[38px] rounded-input font-label text-label-sm border transition-colors ${
+                        rpScheme === sch
+                          ? 'bg-light-secondary text-light-on-secondary dark:bg-dark-secondary dark:text-dark-on-secondary border-light-secondary dark:border-dark-secondary'
+                          : 'bg-light-surface dark:bg-dark-surface text-light-on-surface-variant dark:text-dark-on-surface-variant border-light-outline-variant dark:border-dark-outline-variant'
+                      }`}
+                    >
+                      {sch.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="rp-base-domain"
+                className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+              >
+                Base Domain (untuk &lt;slug&gt;.domain)
+              </label>
+              <input
+                id="rp-base-domain"
+                type="text"
+                value={rpDomain}
+                onChange={(e) => setRpDomain(e.target.value)}
+                placeholder="home.bumiayu.lan atau 100-79-122-76.sslip.io"
+                className={`${inputClass} font-mono text-telemetry-mono-sm`}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-sm">
+              {ipDisplay && ipDisplay !== 'localhost' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRpDomain(buildSslipDomain(ipDisplay));
+                    setRpScheme('http');
+                  }}
+                  className="cel-card inline-flex items-center justify-center min-h-[38px] px-md py-1.5 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface active:translate-y-[1px]"
+                >
+                  Pakai sslip.io ({ipDisplay})
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleSaveReverseProxy}
+                className="cel-card inline-flex items-center justify-center gap-xs min-h-[38px] px-lg py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm active:translate-y-[1px]"
+              >
+                <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Simpan Pengaturan Proxy</span>
+              </button>
+            </div>
+
+            <div className="space-y-xs">
+              <div className="flex items-center justify-between gap-sm">
+                <span className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Preview {rpEngine === 'caddy' ? 'Caddyfile' : 'nginx.conf'}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCopyProxyConfig}
+                  className="inline-flex items-center gap-1 px-md py-1 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-primary dark:text-dark-primary"
+                >
+                  {copiedProxy ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Tersalin!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Salin Config</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className="max-h-56 overflow-auto p-md rounded-input bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-mono text-[11px] leading-5 text-light-on-surface dark:text-dark-on-surface whitespace-pre">
+                {generatedProxyConfig}
+              </pre>
+            </div>
+
+            <div className="p-md rounded-input bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-xs">
+              <div className="flex items-center gap-xs font-label text-label-sm text-light-primary dark:text-dark-primary">
+                <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Langkah Cepat Setup Subdomain</span>
+              </div>
+              <ol className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant space-y-1 list-decimal list-inside">
+                <li>
+                  Install {rpEngine === 'caddy' ? 'Caddy' : 'Nginx'} di server Anda, lalu tempel
+                  config di atas.
+                </li>
+                <li>
+                  Arahkan wildcard DNS (mis. <code className="font-mono">*.{rpDomain || 'domain.anda'}</code> atau{' '}
+                  <code className="font-mono">sslip.io</code>) ke IP server ({ipDisplay}).
+                </li>
+                <li>
+                  Aktifkan saklar <strong>Mode Subdomain</strong> di atas lalu simpan. WebSocket &amp;
+                  Room Play Senandung otomatis terisolasi penuh.
+                </li>
+              </ol>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 5. Category Summary (Dynamic) */}
+      <section aria-label="Kategori server" className="flex flex-col gap-md">
+        <h2 className="font-label text-section-label uppercase text-light-on-surface-variant dark:text-dark-on-surface-variant">
+          Kategori Server
+        </h2>
+
+        <div className="bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-card divide-y divide-light-outline-variant dark:divide-dark-outline-variant overflow-hidden">
+          {categoryCounts.length === 0 ? (
+            <div className="px-card-padding py-md font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Belum ada kategori aplikasi.
+            </div>
+          ) : (
+            categoryCounts.map(([cat, count]) => (
+              <div key={cat} className="flex items-center justify-between px-card-padding py-md">
+                <span className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface">
+                  {cat}
+                </span>
+                <span className="font-mono text-telemetry-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                  {count} aplikasi
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      </section>
+
+      {/* 6. System Actions */}
+      <section aria-label="Tindakan sistem" className="grid grid-cols-2 gap-grid-gap">
+        <button
+          type="button"
+          onClick={handleClearCache}
+          className="cel-card inline-flex items-center justify-center min-h-[44px] px-md py-sm rounded-pill bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm hover:text-light-on-surface dark:hover:text-dark-on-surface hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary active:translate-y-[2px] transition-[transform,colors] duration-press ease-press"
+        >
+          <span>{cacheDone ? 'Cache Bersih!' : 'Bersihkan Cache'}</span>
+        </button>
 
         <button
-          onClick={onReplayGuide}
-          className="w-full py-2.5 rounded-xl bg-white/10 active:scale-[0.98] text-xs font-semibold flex items-center justify-center gap-2 transition"
+          type="button"
+          onClick={handleReloadData}
+          disabled={reloading}
+          className="cel-card inline-flex items-center justify-center gap-xs min-h-[44px] px-md py-sm rounded-pill bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm hover:border-light-primary dark:hover:border-dark-primary hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary active:translate-y-[2px] transition-[transform,colors] duration-press ease-press disabled:opacity-60"
         >
-          <Compass className="w-4 h-4 text-sky-400" />
-          <span>Mulai Tutorial Langkah Demi Langkah</span>
+          <RefreshCw
+            className={`w-4 h-4 text-light-primary dark:text-dark-primary ${
+              reloading ? 'animate-spin-once' : ''
+            }`}
+            aria-hidden="true"
+          />
+          <span>Muat Ulang</span>
         </button>
       </section>
 
-      {/* Section 3: Akses Administrator (Unlock-to-Manage) */}
-      <section id="settings-admin-area" className={`p-4 rounded-2xl border space-y-4 ${cardClass}`}>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider opacity-60">
-            {isAdmin ? <Unlock className="w-3.5 h-3.5 text-emerald-400" /> : <Lock className="w-3.5 h-3.5" />}
+      {/* 7. Akses Administrator (Sensitive Controls: Mastermind Credentials, Passwords, YAML) */}
+      <section
+        id="settings-admin-area"
+        aria-label="Akses administrator"
+        className="cel-card bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-card p-card-padding space-y-md"
+      >
+        <div className="flex items-center justify-between gap-sm">
+          <div className="flex items-center gap-xs font-label text-section-label uppercase text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            {isAdmin ? (
+              <Unlock className="w-4 h-4 text-status-live" aria-hidden="true" />
+            ) : (
+              <Lock className="w-4 h-4" aria-hidden="true" />
+            )}
             <span>Akses Administrator</span>
           </div>
           {isAdmin && (
             <button
+              type="button"
               onClick={onLockAdmin}
-              className="text-[11px] px-2.5 py-1 rounded-lg bg-white/10 active:scale-95 font-medium"
+              className="px-md py-1 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface active:scale-95"
             >
               Kunci Kembali
             </button>
@@ -375,77 +1012,108 @@ export function SettingsTab({
         </div>
 
         {!isAdmin ? (
-          <div className="space-y-3">
-            <form onSubmit={handleUnlock} className="space-y-2.5">
-              <p className="text-xs opacity-65">
-                Masukkan sandi Admin untuk mengelola daftar aplikasi, sinkronisasi server, dan kontrol sistem.
+          <div className="space-y-md">
+            <form onSubmit={handleUnlock} className="space-y-sm">
+              <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Buka kunci Admin untuk mengelola token Mastermind v2, editor config.yaml, serta
+                pengaturan sandi Argon2.
               </p>
-              <div className="flex gap-2">
-                <input
-                  type="password"
-                  value={adminPassword}
-                  onChange={(e) => setAdminPassword(e.target.value)}
-                  placeholder="Sandi Admin..."
-                  className="flex-1 px-3 py-2 rounded-xl bg-black/20 border border-white/10 text-xs focus:outline-none focus:border-sky-500"
-                />
+              <div className="flex gap-sm">
+                <div className="flex-1">
+                  <label htmlFor="admin-unlock-password" className="sr-only">
+                    Sandi Admin
+                  </label>
+                  <input
+                    id="admin-unlock-password"
+                    type="password"
+                    value={adminPassword}
+                    onChange={(e) => setAdminPassword(e.target.value)}
+                    placeholder="Sandi Admin..."
+                    className={inputClass}
+                  />
+                </div>
                 <button
                   type="submit"
-                  className="px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-semibold active:scale-95 transition flex items-center gap-1.5"
+                  className="cel-card shrink-0 inline-flex items-center gap-xs min-h-[42px] px-lg py-sm rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm active:translate-y-[1px]"
                 >
-                  <ShieldCheck className="w-3.5 h-3.5" /> Buka Kunci
+                  <ShieldCheck className="w-4 h-4" aria-hidden="true" />
+                  <span>Buka Kunci</span>
                 </button>
               </div>
-              {loginError && <p className="text-[11px] text-red-400">{loginError}</p>}
+              {loginError && (
+                <p className="font-body text-card-subtitle text-light-tertiary dark:text-dark-tertiary">
+                  {loginError}
+                </p>
+              )}
             </form>
 
-            <div className="pt-2 border-t border-white/10">
+            <div className="pt-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
               <button
                 type="button"
                 onClick={() => {
                   setShowResetBox((s) => !s);
                   setResetMsg('');
                 }}
-                className="text-[11px] text-sky-400 hover:underline font-medium"
+                className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline"
               >
                 Lupa Sandi? Reset dengan 3 Pertanyaan Verifikasi
               </button>
 
               {showResetBox && (
-                <div className="mt-3 p-3 rounded-xl bg-black/25 border border-white/10 space-y-2.5">
+                <div className="mt-md p-md rounded-input bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-sm">
                   {!recoveryConfigured ? (
-                    <p className="text-[11px] opacity-70 leading-relaxed">
+                    <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed">
                       3 pertanyaan verifikasi belum diatur oleh Admin. Jika ini instalasi baru,
-                      gunakan sandi default <code className="px-1 py-0.5 rounded bg-white/10">admin123</code> lalu
-                      atur 3 pertanyaan keamanan di dalam panel Admin.
+                      gunakan sandi default <code className="font-mono">admin123</code> lalu atur
+                      pertanyaan verifikasi di dalam panel Admin.
                     </p>
                   ) : (
                     <>
-                      <div className="text-xs font-semibold">Jawab Semua 3 Pertanyaan Verifikasi</div>
+                      <p className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface">
+                        Jawab Semua 3 Pertanyaan Verifikasi
+                      </p>
                       {recoveryQuestions.map((q, idx) => (
-                        <div key={idx} className="space-y-1">
-                          <label className="block text-[11px] opacity-75">
+                        <div key={idx} className="space-y-xs">
+                          <label
+                            htmlFor={`recovery-ans-${idx}`}
+                            className="block font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                          >
                             {idx + 1}. {q}
                           </label>
                           <input
+                            id={`recovery-ans-${idx}`}
                             type="text"
                             value={recoveryAnswers[idx]}
                             onChange={(e) => {
-                              const next: [string, string, string] = [...recoveryAnswers] as [string, string, string];
+                              const next: [string, string, string] = [...recoveryAnswers] as [
+                                string,
+                                string,
+                                string,
+                              ];
                               next[idx] = e.target.value;
                               setRecoveryAnswers(next);
                             }}
                             placeholder="Jawaban Anda..."
-                            className="w-full px-3 py-1.5 rounded-xl bg-black/30 border border-white/10 text-xs"
+                            className={inputClass}
                           />
                         </div>
                       ))}
-                      <input
-                        type="password"
-                        value={resetNewPwd}
-                        onChange={(e) => setResetNewPwd(e.target.value)}
-                        placeholder="Sandi Admin baru (min. 4 karakter)"
-                        className="w-full px-3 py-1.5 rounded-xl bg-black/30 border border-white/10 text-xs"
-                      />
+                      <div>
+                        <label
+                          htmlFor="recovery-new-pwd"
+                          className="block font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                        >
+                          Sandi Admin Baru
+                        </label>
+                        <input
+                          id="recovery-new-pwd"
+                          type="password"
+                          value={resetNewPwd}
+                          onChange={(e) => setResetNewPwd(e.target.value)}
+                          placeholder="Minimal 4 karakter"
+                          className={inputClass}
+                        />
+                      </div>
                       <button
                         type="button"
                         onClick={async () => {
@@ -460,18 +1128,24 @@ export function SettingsTab({
                           });
                           const data = await res.json();
                           if (res.ok && data.ok) {
-                            setResetMsg('Sandi Admin berhasil direset! Silakan login dengan sandi baru.');
+                            setResetMsg(
+                              'Sandi Admin berhasil direset. Silakan masuk dengan sandi baru.'
+                            );
                             setRecoveryAnswers(['', '', '']);
                             setResetNewPwd('');
                           } else {
                             setResetMsg(data.error || 'Gagal mereset sandi.');
                           }
                         }}
-                        className="w-full py-2 rounded-xl bg-amber-600 text-white text-xs font-semibold active:scale-95"
+                        className="cel-card w-full min-h-[40px] rounded-pill bg-light-tertiary text-light-on-tertiary dark:bg-dark-tertiary dark:text-dark-on-tertiary font-label text-label-sm"
                       >
                         Reset Sandi Admin
                       </button>
-                      {resetMsg && <p className="text-[11px] text-amber-300">{resetMsg}</p>}
+                      {resetMsg && (
+                        <p className="font-body text-card-subtitle text-light-tertiary dark:text-dark-tertiary">
+                          {resetMsg}
+                        </p>
+                      )}
                     </>
                   )}
                 </div>
@@ -479,55 +1153,83 @@ export function SettingsTab({
             </div>
           </div>
         ) : (
-          <div className="space-y-4">
-            {/* Koneksi Mastermind v2 */}
-            <div className="p-3.5 rounded-xl bg-black/20 border border-white/10 space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="text-xs font-semibold">Koneksi Mastermind v2</div>
-                <span className="text-[11px] font-semibold">
-                  {mastermindStatus?.status === 'connected' && <span className="text-emerald-400">Terhubung</span>}
-                  {mastermindStatus?.status === 'token_missing' && <span className="text-amber-400">Token belum diatur</span>}
-                  {mastermindStatus?.status === 'token_invalid' && <span className="text-rose-400">Token ditolak (401)</span>}
-                  {mastermindStatus?.status === 'unreachable' && <span className="text-rose-400">Tidak terjangkau</span>}
-                  {!mastermindStatus?.status && <span className="opacity-55">Memeriksa...</span>}
+          <div className="space-y-lg">
+            {/* Mastermind v2 Bridge */}
+            <div className="p-md rounded-input bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-sm">
+              <div className="flex items-center justify-between gap-sm">
+                <h3 className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface">
+                  Koneksi Mastermind v2
+                </h3>
+                <span className="font-label text-label-sm text-light-primary dark:text-dark-primary">
+                  {mastermindStatus?.status === 'connected'
+                    ? 'Terhubung'
+                    : mastermindStatus?.status === 'token_missing'
+                    ? 'Token belum diatur'
+                    : mastermindStatus?.status === 'token_invalid'
+                    ? 'Token ditolak'
+                    : mastermindStatus?.status === 'unreachable'
+                    ? 'Tidak terjangkau'
+                    : 'Memeriksa...'}
                 </span>
               </div>
               {mastermindStatus?.last_error && (
-                <div className="text-[11px] text-rose-300">{mastermindStatus.last_error}</div>
+                <p className="font-body text-card-subtitle text-light-tertiary dark:text-dark-tertiary">
+                  {mastermindStatus.last_error}
+                </p>
               )}
-              <div className="space-y-2">
-                <input
-                  type="text"
-                  value={mmUrl}
-                  onChange={(e) => setMmUrl(e.target.value)}
-                  placeholder="https://127.0.0.1:8443"
-                  className="w-full px-3 py-1.5 rounded-xl bg-black/30 border border-white/10 text-xs font-mono"
-                />
-                <input
-                  type="password"
-                  value={mmToken}
-                  onChange={(e) => setMmToken(e.target.value)}
-                  placeholder="Bridge Token (X-Bumiayu-Bridge-Token)"
-                  className="w-full px-3 py-1.5 rounded-xl bg-black/30 border border-white/10 text-xs font-mono"
-                />
-                <label className="flex items-center gap-2 text-[11px] opacity-80">
+              <div className="space-y-sm">
+                <div>
+                  <label
+                    htmlFor="mm-url-input"
+                    className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                  >
+                    URL API Mastermind
+                  </label>
+                  <input
+                    id="mm-url-input"
+                    type="text"
+                    value={mmUrl}
+                    onChange={(e) => setMmUrl(e.target.value)}
+                    placeholder="https://127.0.0.1:8443"
+                    className={`${inputClass} font-mono text-telemetry-mono-sm`}
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="mm-token-input"
+                    className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                  >
+                    Bridge Token (X-Bumiayu-Bridge-Token)
+                  </label>
+                  <input
+                    id="mm-token-input"
+                    type="password"
+                    value={mmToken}
+                    onChange={(e) => setMmToken(e.target.value)}
+                    placeholder="Token Mastermind..."
+                    className={`${inputClass} font-mono text-telemetry-mono-sm`}
+                  />
+                </div>
+                <label className="flex items-center gap-sm font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   <input
                     type="checkbox"
                     checked={mmInsecure}
                     onChange={(e) => setMmInsecure(e.target.checked)}
+                    className="rounded border-light-outline-variant dark:border-dark-outline-variant"
                   />
                   <span>Izinkan sertifikat TLS self-signed</span>
                 </label>
-                <label className="flex items-center gap-2 text-[11px] opacity-80">
+                <label className="flex items-center gap-sm font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   <input
                     type="checkbox"
                     checked={mmLocalScan}
                     onChange={(e) => setMmLocalScan(e.target.checked)}
+                    className="rounded border-light-outline-variant dark:border-dark-outline-variant"
                   />
-                  <span>Aktifkan deteksi layanan web lokal nyata (opsional)</span>
+                  <span>Aktifkan deteksi port web lokal saat sinkronisasi</span>
                 </label>
               </div>
-              <div className="flex gap-2 pt-1">
+              <div className="flex flex-wrap gap-sm pt-xs">
                 <button
                   type="button"
                   disabled={testingMm}
@@ -536,7 +1238,10 @@ export function SettingsTab({
                     try {
                       const res = await fetch('/api/v1/mastermind/test', {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: {
+                          'Content-Type': 'application/json',
+                          ...(adminToken ? { 'X-Admin-Token': adminToken } : {}),
+                        },
                         body: JSON.stringify({
                           admin_token: adminToken || '',
                           mastermind_api_url: mmUrl,
@@ -547,289 +1252,160 @@ export function SettingsTab({
                       const data = await res.json();
                       flash(
                         data.connection_status === 'connected'
-                          ? `Terhubung (${data.apps?.length ?? 0} app ditemukan).`
+                          ? `Terhubung (${data.apps?.length ?? 0} aplikasi ditemukan).`
                           : data.last_error || `Status: ${data.connection_status}`
                       );
                     } finally {
                       setTestingMm(false);
                     }
                   }}
-                  className="px-3 py-1.5 rounded-xl bg-white/10 text-xs font-semibold active:scale-95 disabled:opacity-50"
+                  className="cel-card min-h-[38px] px-md py-1.5 rounded-pill bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm disabled:opacity-50"
                 >
                   {testingMm ? 'Menguji...' : 'Test Koneksi'}
                 </button>
                 <button
                   type="button"
                   onClick={async () => {
-                    await onSaveConfig({
+                    const ok = await onSaveConfig({
                       ...config,
                       mastermind_api_url: mmUrl,
                       mastermind_bridge_token: mmToken,
                       mastermind_insecure_tls: mmInsecure,
                       enable_local_port_scan: mmLocalScan,
                     });
-                    flash('Konfigurasi Mastermind disimpan.');
+                    flash(
+                      ok
+                        ? 'Konfigurasi Mastermind disimpan.'
+                        : 'Gagal menyimpan konfigurasi Mastermind.'
+                    );
                   }}
-                  className="px-3 py-1.5 rounded-xl bg-sky-600 text-white text-xs font-semibold active:scale-95"
+                  className="cel-card min-h-[38px] px-md py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
                 >
                   Simpan Koneksi
                 </button>
               </div>
             </div>
 
-            {/* Sinkronisasi Server Nyata */}
-            <div className="p-3 rounded-xl bg-black/20 border border-white/10 space-y-2.5">
-              <div className="space-y-2">
-                <div>
-                  <div className="text-xs font-semibold">Sinkronisasi Aplikasi Server</div>
-                  <div className="text-[11px] opacity-55">
-                    Ambil layanan nyata dari Mastermind & port lokal aktif, serta bersihkan aplikasi lama yang mati.
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    onClick={handleSync}
-                    disabled={syncing}
-                    className="px-3 py-2 rounded-xl bg-sky-600 text-white text-xs font-semibold shrink-0 flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                    <span>{syncing ? 'Menyinkronkan...' : 'Sinkronkan'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleRefreshIcons}
-                    disabled={refreshingIcons}
-                    className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold shrink-0 flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${refreshingIcons ? 'animate-spin' : ''}`} />
-                    <span>{refreshingIcons ? 'Memuat...' : 'Muat Ulang Ikon'}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Tambah Aplikasi Manual */}
-            <form onSubmit={handleAddManualApp} className="space-y-2">
-              <div className="text-xs font-semibold">Tambah Jembatan Aplikasi Manual</div>
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={appName}
-                  onChange={(e) => setAppName(e.target.value)}
-                  placeholder="Nama Aplikasi"
-                  className="px-3 py-2 rounded-xl bg-black/20 border border-white/10 text-xs"
-                />
-                <input
-                  type="text"
-                  value={appCategory}
-                  onChange={(e) => setAppCategory(e.target.value)}
-                  placeholder="Kategori"
-                  className="px-3 py-2 rounded-xl bg-black/20 border border-white/10 text-xs"
-                />
-              </div>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={appTarget}
-                  onChange={(e) => setAppTarget(e.target.value)}
-                  placeholder="http://127.0.0.1:8080"
-                  className="flex-1 px-3 py-2 rounded-xl bg-black/20 border border-white/10 text-xs font-mono"
-                />
-                <button
-                  type="submit"
-                  className="px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1 active:scale-95"
-                >
-                  <Plus className="w-3.5 h-3.5" /> Tambah
-                </button>
-              </div>
-            </form>
-
-            {/* Daftar Aplikasi Aktif */}
-            <div className="space-y-1.5">
-              <div className="text-xs font-semibold">Aplikasi Terdaftar ({config.tiles.length})</div>
-              {config.tiles.length === 0 ? (
-                <div className="text-[11px] opacity-55 py-2">
-                  Belum ada aplikasi terdaftar. Tekan Sinkronkan atau tambah manual di atas.
-                </div>
-              ) : (
-                config.tiles.map((t) => (
-                  <div
-                    key={t.id}
-                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-black/20 border border-white/10"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <AppLogo
-                        tile={t}
-                        cacheBust={iconCacheBust}
-                        variant="compact"
-                        accentHex={accentHex}
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold truncate">{t.name}</div>
-                        <div className="text-[10px] opacity-55 font-mono truncate">
-                          /p/{t.slug}/ → {t.target_url}
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => handleRemoveTile(t.id)}
-                      className="p-1.5 text-red-400 hover:bg-red-500/15 rounded-lg shrink-0"
-                      aria-label={`Hapus ${t.name}`}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))
-              )}
-            </div>
-
-            {/* Aksi Cepat Sistem + Inline Root Verification */}
-            <div className="space-y-2 pt-2 border-t border-white/10">
-              <div className="text-xs font-semibold">Aksi Cepat Sistem</div>
-              <div className="flex gap-2">
-                <button
-                  onClick={async () => {
-                    await fetch('/api/v1/mobile/action', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ action: 'restart_proxy' }),
-                    });
-                    flash('Proxy di-restart.');
-                  }}
-                  className="flex-1 py-2 rounded-xl bg-sky-600/80 text-white text-[11px] font-semibold active:scale-95"
-                >
-                  Restart Proxy
-                </button>
-                <button
-                  onClick={async () => {
-                    caches?.keys().then((ks) => ks.forEach((k) => caches.delete(k)));
-                    await fetch('/api/v1/mobile/action', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ action: 'clear_cache' }),
-                    });
-                    flash('Cache dibersihkan.');
-                  }}
-                  className="flex-1 py-2 rounded-xl bg-emerald-600/80 text-white text-[11px] font-semibold active:scale-95"
-                >
-                  Clear Cache
-                </button>
-                <button
-                  onClick={() => setPendingAction('reboot')}
-                  className="flex-1 py-2 rounded-xl bg-red-600/80 text-white text-[11px] font-semibold active:scale-95"
-                >
-                  Reboot
-                </button>
-              </div>
-
-              {pendingAction && (
-                <div className="p-3 rounded-xl bg-black/30 border border-amber-500/30 space-y-2">
-                  <div className="text-[11px] font-semibold text-amber-300">
-                    Konfirmasi Sandi Root untuk "{pendingAction}"
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      type="password"
-                      value={rootPwdInput}
-                      onChange={(e) => setRootPwdInput(e.target.value)}
-                      placeholder="Sandi Root..."
-                      className="flex-1 px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/15 text-xs"
-                    />
-                    <button
-                      onClick={handleConfirmRootAction}
-                      className="px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-semibold"
-                    >
-                      Jalankan
-                    </button>
-                    <button
-                      onClick={() => {
-                        setPendingAction(null);
-                        setRootPwdInput('');
-                      }}
-                      className="px-2.5 py-1.5 rounded-lg bg-white/10 text-xs"
-                    >
-                      Batal
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Ubah Sandi Admin & Root */}
-            <div className="space-y-2 pt-2 border-t border-white/10">
-              <div className="flex items-center gap-1.5 text-xs font-semibold">
-                <KeyRound className="w-3.5 h-3.5" />
+            {/* Password Change */}
+            <div className="space-y-sm pt-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
+              <div className="flex items-center gap-xs font-card text-card-title text-light-on-surface dark:text-dark-on-surface">
+                <KeyRound className="w-4 h-4" aria-hidden="true" />
                 <span>Ubah Sandi (Argon2)</span>
               </div>
-              <div className="flex gap-2">
+              <div className="flex gap-sm">
                 <button
+                  type="button"
                   onClick={() => setPwdRole('admin')}
-                  className={`px-3 py-1 rounded-lg text-xs ${pwdRole === 'admin' ? 'bg-sky-600 text-white' : 'bg-white/10'}`}
+                  className={`px-md py-1 rounded-pill font-label text-label-sm border ${
+                    pwdRole === 'admin'
+                      ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary border-light-primary dark:border-dark-primary'
+                      : 'bg-light-surface dark:bg-dark-surface border-light-outline-variant dark:border-dark-outline-variant'
+                  }`}
                 >
                   Admin
                 </button>
                 <button
+                  type="button"
                   onClick={() => setPwdRole('root')}
-                  className={`px-3 py-1 rounded-lg text-xs ${pwdRole === 'root' ? 'bg-amber-600 text-white' : 'bg-white/10'}`}
+                  className={`px-md py-1 rounded-pill font-label text-label-sm border ${
+                    pwdRole === 'root'
+                      ? 'bg-light-tertiary text-light-on-tertiary dark:bg-dark-tertiary dark:text-dark-on-tertiary border-light-tertiary dark:border-dark-tertiary'
+                      : 'bg-light-surface dark:bg-dark-surface border-light-outline-variant dark:border-dark-outline-variant'
+                  }`}
                 >
                   Root
                 </button>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="password"
-                  value={curPwd}
-                  onChange={(e) => setCurPwd(e.target.value)}
-                  placeholder="Sandi lama"
-                  className="px-3 py-1.5 rounded-xl bg-black/20 border border-white/10 text-xs"
-                />
-                <input
-                  type="password"
-                  value={newPwd}
-                  onChange={(e) => setNewPwd(e.target.value)}
-                  placeholder="Sandi baru"
-                  className="px-3 py-1.5 rounded-xl bg-black/20 border border-white/10 text-xs"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-sm">
+                <div>
+                  <label
+                    htmlFor="pwd-current-input"
+                    className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                  >
+                    Sandi Lama
+                  </label>
+                  <input
+                    id="pwd-current-input"
+                    type="password"
+                    value={curPwd}
+                    onChange={(e) => setCurPwd(e.target.value)}
+                    placeholder="Sandi lama"
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="pwd-new-input"
+                    className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                  >
+                    Sandi Baru
+                  </label>
+                  <input
+                    id="pwd-new-input"
+                    type="password"
+                    value={newPwd}
+                    onChange={(e) => setNewPwd(e.target.value)}
+                    placeholder="Minimal 4 karakter"
+                    className={inputClass}
+                  />
+                </div>
               </div>
               <button
+                type="button"
                 onClick={handleChangePassword}
-                className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold"
+                className="cel-card min-h-[38px] px-lg py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
               >
                 Simpan Sandi Baru
               </button>
             </div>
 
-            {/* Atur 3 Pertanyaan Verifikasi (Reset Sandi Admin) */}
-            <div className="space-y-2.5 pt-2 border-t border-white/10">
-              <div className="text-xs font-semibold">
+            {/* 3-Question Verification Setup */}
+            <div className="space-y-sm pt-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
+              <h3 className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface">
                 Atur 3 Pertanyaan Verifikasi (Reset Sandi Admin)
-              </div>
-              <p className="text-[11px] opacity-60">
+              </h3>
+              <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 Ketiganya wajib dijawab benar jika suatu saat Anda lupa sandi Admin.
               </p>
               {[0, 1, 2].map((idx) => (
-                <div key={idx} className="space-y-1">
+                <div key={idx} className="space-y-xs">
+                  <label
+                    htmlFor={`setup-q-${idx}`}
+                    className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                  >
+                    Pertanyaan &amp; Jawaban #{idx + 1}
+                  </label>
                   <input
+                    id={`setup-q-${idx}`}
                     type="text"
                     value={setupQuestions[idx]}
                     onChange={(e) => {
-                      const next: [string, string, string] = [...setupQuestions] as [string, string, string];
+                      const next: [string, string, string] = [...setupQuestions] as [
+                        string,
+                        string,
+                        string,
+                      ];
                       next[idx] = e.target.value;
                       setSetupQuestions(next);
                     }}
                     placeholder={`Pertanyaan ${idx + 1}`}
-                    className="w-full px-3 py-1.5 rounded-xl bg-black/20 border border-white/10 text-xs"
+                    className={inputClass}
                   />
                   <input
+                    aria-label={`Jawaban pertanyaan ${idx + 1}`}
                     type="text"
                     value={setupAnswers[idx]}
                     onChange={(e) => {
-                      const next: [string, string, string] = [...setupAnswers] as [string, string, string];
+                      const next: [string, string, string] = [...setupAnswers] as [
+                        string,
+                        string,
+                        string,
+                      ];
                       next[idx] = e.target.value;
                       setSetupAnswers(next);
                     }}
                     placeholder={`Jawaban mudah diingat #${idx + 1}`}
-                    className="w-full px-3 py-1.5 rounded-xl bg-black/30 border border-white/10 text-xs"
+                    className={inputClass}
                   />
                 </div>
               ))}
@@ -838,7 +1414,10 @@ export function SettingsTab({
                 onClick={async () => {
                   const res = await fetch('/api/auth/recovery-setup', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: {
+                      'Content-Type': 'application/json',
+                      ...(adminToken ? { 'X-Admin-Token': adminToken } : {}),
+                    },
                     body: JSON.stringify({
                       admin_token: adminToken || '',
                       items: [0, 1, 2].map((i) => ({
@@ -856,34 +1435,51 @@ export function SettingsTab({
                     flash(await res.text());
                   }
                 }}
-                className="px-3 py-1.5 rounded-xl bg-sky-600 text-white text-xs font-semibold active:scale-95"
+                className="cel-card min-h-[38px] px-lg py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
               >
                 Simpan 3 Pertanyaan
               </button>
             </div>
 
-            {/* Collapsible Manual YAML Editor */}
-            <div className="pt-2 border-t border-white/10">
+            {/* Collapsible YAML Editor */}
+            <div className="pt-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
               <button
+                type="button"
+                aria-expanded={showYaml}
                 onClick={() => setShowYaml((s) => !s)}
-                className="w-full flex items-center justify-between text-xs font-semibold opacity-75"
+                className="w-full flex items-center justify-between font-card text-card-title text-light-on-surface dark:text-dark-on-surface py-xs"
               >
                 <span>Editor YAML Lanjutan (config.yaml)</span>
-                {showYaml ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                {showYaml ? (
+                  <ChevronUp className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="w-4 h-4" aria-hidden="true" />
+                )}
               </button>
               {showYaml && (
-                <div className="mt-2.5 space-y-2">
+                <div className="mt-sm space-y-sm">
+                  {yamlError && (
+                    <p className="font-body text-card-subtitle text-light-tertiary dark:text-dark-tertiary">
+                      {yamlError}
+                    </p>
+                  )}
+                  <label htmlFor="yaml-editor-textarea" className="sr-only">
+                    Isi config.yaml
+                  </label>
                   <textarea
+                    id="yaml-editor-textarea"
                     value={yamlText}
                     onChange={(e) => setYamlText(e.target.value)}
                     rows={10}
-                    className="w-full font-mono text-[11px] bg-black/40 border border-white/15 rounded-xl p-2.5 text-emerald-300 focus:outline-none focus:border-sky-500"
+                    className="w-full font-mono text-[12px] bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant rounded-input p-md text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary dark:focus:border-dark-primary"
                   />
                   <button
+                    type="button"
                     onClick={handleSaveYaml}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 text-white text-xs font-semibold"
+                    className="cel-card inline-flex items-center gap-xs min-h-[38px] px-lg py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
                   >
-                    <Save className="w-3.5 h-3.5" /> Simpan YAML
+                    <Save className="w-4 h-4" aria-hidden="true" />
+                    <span>Simpan YAML</span>
                   </button>
                 </div>
               )}
@@ -891,6 +1487,6 @@ export function SettingsTab({
           </div>
         )}
       </section>
-    </div>
+    </main>
   );
 }

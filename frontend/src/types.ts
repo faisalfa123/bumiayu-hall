@@ -1,10 +1,21 @@
 export type TileSize = 'small' | 'medium' | 'wide';
 
+export type ReverseProxyEngine = 'caddy' | 'nginx' | string;
+export type ReverseProxyScheme = 'https' | 'http' | string;
+
+export interface ReverseProxyConfig {
+  enabled: boolean;
+  engine: ReverseProxyEngine;
+  base_domain: string;
+  scheme: ReverseProxyScheme;
+}
+
 export interface TileItem {
   id: string;
   name: string;
   slug: string;
   target_url: string;
+  public_url?: string | null;
   icon: string;
   icon_url?: string | null;
   color: string;
@@ -19,6 +30,7 @@ export interface AppConfig {
   mastermind_bridge_token?: string;
   mastermind_insecure_tls?: boolean;
   enable_local_port_scan?: boolean;
+  reverse_proxy?: ReverseProxyConfig;
   tiles: TileItem[];
 }
 
@@ -61,22 +73,21 @@ export interface ProcessInfo {
   memory_mb: number;
 }
 
-export interface SystemStats {
+export interface TelemetrySample {
+  ts_unix: number;
   cpu_percent: number;
   cpu_temp_c?: number | null;
-  ram_used_mb: number;
-  ram_total_mb: number;
   ram_percent: number;
-  uptime_hours: number;
-  hostname?: string;
-  os_name?: string;
-  disks?: DiskInfo[];
-  interfaces?: string[];
-  top_processes?: ProcessInfo[];
+}
+
+export interface TelemetryHistory {
+  '15m': TelemetrySample[];
+  '1j': TelemetrySample[];
+  '24j': TelemetrySample[];
 }
 
 export interface DashboardTile extends TileItem {
-  status?: 'Live' | 'Down' | 'Offline' | string;
+  status?: 'Live' | 'Down' | 'Offline' | 'Stopped' | 'Unhealthy' | string;
   running?: boolean;
   healthy?: boolean;
   mastermind_managed?: boolean;
@@ -85,9 +96,12 @@ export interface DashboardTile extends TileItem {
 export interface SystemCapsule {
   cpu_percent: number;
   cpu_temp_c?: number | null;
+  cpu_cores?: number;
   ram_percent: number;
   ram_used_mb: number;
   ram_total_mb: number;
+  load_avg_1?: number;
+  load_avg_5?: number;
   tailscale_ip: string | null;
   lan_ip: string | null;
   interfaces: string[];
@@ -101,6 +115,7 @@ export interface MobileDashboardResponse {
   system_capsule: SystemCapsule;
   application_tiles: DashboardTile[];
   mastermind?: MastermindConnectionStatus;
+  reverse_proxy?: ReverseProxyConfig;
 }
 
 export interface MobilePerformanceResponse {
@@ -109,4 +124,13 @@ export interface MobilePerformanceResponse {
   uptime_hours: number;
   os_name: string;
   hostname: string;
+  cpu_percent?: number;
+  cpu_temp_c?: number | null;
+  cpu_cores?: number;
+  ram_used_mb?: number;
+  ram_total_mb?: number;
+  ram_percent?: number;
+  load_avg_1?: number;
+  load_avg_5?: number;
+  history?: TelemetryHistory;
 }

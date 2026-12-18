@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.00] - 2026-12-18
+### Changed & Added
+- **Arsitektur Subdomain Reverse Proxy + Fallback Direct Port**: Menghapus internal path-proxy `/p/<slug>/` yang sebelumnya memicu konflik origin, WebSocket, dan Service Worker pada aplikasi seperti Senandung Room Play. Bumiayu Hall kini fokus menjadi launcher, monitor, dan generator config **Caddyfile / nginx.conf** dengan fallback otomatis **Direct Port** (`http://<host-aktif>:<port>`).
+- **Penyegaran Desain Stitch Anime (Mode Siang & Malam)**: Mengadopsi tampilan Ghibli Botanical Light & Night Forest Dark lengkap dengan maskot *kuro* dan ilustrasi ruang kerja WebP ringan (~152 KB total), navigasi 4 tab responsif (*Home*, *Performa*, *3D · Soon*, *Pengaturan*), Mode Ringan (~2 GB RAM), serta ikon `lucide-react` lokal tanpa ketergantungan CDN eksternal.
+- **Telemetri Nyata & Grafik Histori (15m / 1j / 24j)**: Menggunakan `SystemMonitor` stateful + ring buffer in-memory (`< 15 KB` RAM) untuk grafik beban CPU nyata, suhu termal, partisi penyimpanan, load average, dan daftar proses teratas; sekaligus menghapus tombol stub Poweroff/Reboot.
+- **Keamanan Endpoint Admin**: Mewajibkan header `X-Admin-Token` pada editor YAML (`GET/PUT /api/config/yaml`) serta mengisolasi pengaturan Mastermind v2 di `PUT /api/config`, sementara pengelolaan Webapps & Generator Caddy/Nginx tetap cepat diakses di jaringan pribadi.
+
 ## [0.10.00] - 2026-12-11
 ### Added
 - **Favicon & Ikon PWA iOS/Android**: Logo minimalis 2x2 Metro Tiles (`favicon.svg`, multi-size `favicon.ico`, `apple-touch-icon.png` 180x180 opaque `#0a0a0c`, `icons/icon-192.png`, `icons/icon-512.png`, `icons/icon-512-maskable.png`) beserta pembaruan `manifest.webmanifest`, `index.html`, `sw.js` (`bumiayu-hall-v2`), dan logo pada top bar aplikasi.
