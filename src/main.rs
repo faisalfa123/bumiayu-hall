@@ -1,7 +1,10 @@
 mod auth;
+mod catalog;
 mod config;
 mod discovery;
 mod icons;
+mod manager;
+mod proxy_apply;
 mod state;
 
 use axum::{
@@ -11,18 +14,19 @@ use axum::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Json,
     },
-    routing::{get, post},
+    routing::{delete, get, post},
     Router,
 };
 use reqwest::Client;
 use rust_embed::RustEmbed;
 use serde::Deserialize;
+use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
-use tokio::sync::RwLock;
+use tokio::sync::{broadcast, RwLock};
 use tower_http::cors::CorsLayer;
 
 use auth::{
@@ -31,8 +35,7 @@ use auth::{
 };
 use config::{load_or_create_config, save_config, AppConfig};
 use discovery::{
-    control_mastermind_service, discover_all_apps, gather_system_info, gather_system_stats,
-    probe_tile_health, SystemMonitor,
+    discover_all_apps, gather_system_info, gather_system_stats, probe_tile_health, SystemMonitor,
 };
 use state::{AppState, CachedTelemetry, TelemetrySample};
 
@@ -119,6 +122,20 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/service/toggle", post(service_toggle_handler))
         .route("/api/config", get(get_config_handler).put(update_config_handler))
         .route("/api/config/yaml", get(get_yaml_handler).put(update_yaml_handler))
+        .route("/api/v2/catalog", get(v2_catalog_handler))
+        .route("/api/v2/catalog/sync", post(v2_catalog_sync_handler))
+        .route("/api/v2/catalog/custom", post(v2_add_custom_catalog_handler))
+        .route(
+            "/api/v2/catalog/custom/:slug",
+            delete(v2_delete_custom_catalog_handler),
+        )
+        .route("/api/v2/apps/:slug/install", post(v2_install_app_handler))
+        .route("/api/v2/apps/:slug/update", post(v2_update_app_handler))
+        .route("/api/v2/apps/:slug/uninstall", post(v2_uninstall_app_handler))
+        .route("/api/v2/apps/:slug/control", post(v2_control_app_handler))
+        .route("/api/v2/deps/install", post(v2_install_dep_handler))
+        .route("/api/v2/proxy/apply", post(v2_proxy_apply_handler))
+        .route("/api/v2/system/self-update", post(v2_self_update_handler))
         .fallback(static_handler)
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -133,12 +150,15 @@ async fn main() {
     let secrets_path = "secrets.json".to_string();
     let cfg = load_or_create_config(&config_path);
     let secrets = load_or_create_secrets(&secrets_path);
+    let manager_env = manager::ManagerEnvironment::detect();
 
     let (listener, active_port) = bind_available_port(1001).await;
     tracing::info!(
-        "Bumiayu Hall v{} listening on http://0.0.0.0:{}",
+        "Bumiayu Hall v{} listening on http://0.0.0.0:{} (mode={}, arch={})",
         version,
-        active_port
+        active_port,
+        manager_env.mode,
+        manager_env.arch
     );
 
     let http_client = Client::builder()
@@ -150,12 +170,17 @@ async fn main() {
     let initial_info = gather_system_info(active_port, &version);
     let mut initial_cache = CachedTelemetry::default();
     initial_cache.info = Some(initial_info);
+    let (job_tx, _) = broadcast::channel(64);
 
     let state = AppState {
         config: Arc::new(RwLock::new(cfg)),
         secrets: Arc::new(RwLock::new(secrets)),
         cache: Arc::new(RwLock::new(initial_cache)),
         icon_store: Arc::new(icons::IconStore::new("icon_cache")),
+        manager_env,
+        catalog_cache: Arc::new(RwLock::new(catalog::CatalogCache::default())),
+        job_tx,
+        recent_jobs: Arc::new(RwLock::new(VecDeque::new())),
         config_path,
         secrets_path,
         active_port,
@@ -163,7 +188,7 @@ async fn main() {
         http_client,
     };
 
-    // Background Mastermind v2 Auto-Sync, Stateful SystemMonitor & History Ring Buffer (every 10s)
+    // Background telemetry, optional legacy Mastermind sync, and health probes (every 10s)
     let sync_state = state.clone();
     tokio::spawn(async move {
         let mut monitor = SystemMonitor::new();
@@ -268,6 +293,8 @@ async fn mobile_dashboard_handler(State(state): State<AppState>) -> impl IntoRes
             cache.tile_health.clone(),
         )
     };
+    let catalog_apps = state.current_catalog().await;
+    let detected_map = manager::detect_all_apps_state(&catalog_apps, &state.manager_env);
     let cfg = state.config.read().await;
 
     let tiles: Vec<serde_json::Value> = cfg
@@ -275,7 +302,11 @@ async fn mobile_dashboard_handler(State(state): State<AppState>) -> impl IntoRes
         .iter()
         .map(|t| {
             let mm_app = mm_apps.get(&t.slug);
-            let (running, healthy, status_str) = if let Some(app) = mm_app {
+            let det = detected_map.get(&t.slug).filter(|d| d.installed);
+            let (running, healthy, status_str) = if let Some(d) = det {
+                let s = if d.running { "Live" } else { "Stopped" };
+                (d.running, d.healthy, s)
+            } else if let Some(app) = mm_app {
                 let s = if app.running && app.healthy {
                     "Live"
                 } else if app.running {
@@ -290,6 +321,11 @@ async fn mobile_dashboard_handler(State(state): State<AppState>) -> impl IntoRes
                 let live = tile_health.get(&t.slug).copied().unwrap_or(true);
                 (live, live, if live { "Live" } else { "Down" })
             };
+            let managed_by = t
+                .managed_by
+                .clone()
+                .or_else(|| det.and_then(|d| d.managed_by.clone()))
+                .or_else(|| mm_app.map(|_| "mastermind".to_string()));
             serde_json::json!({
                 "id": t.id,
                 "name": t.name,
@@ -301,6 +337,8 @@ async fn mobile_dashboard_handler(State(state): State<AppState>) -> impl IntoRes
                 "color": t.color,
                 "size": t.size,
                 "category": t.category,
+                "open_mode": t.open_mode,
+                "managed_by": managed_by,
                 "status": status_str,
                 "running": running,
                 "healthy": healthy,
@@ -316,6 +354,8 @@ async fn mobile_dashboard_handler(State(state): State<AppState>) -> impl IntoRes
             "stale": mm_stale,
         },
         "reverse_proxy": cfg.reverse_proxy,
+        "office": cfg.office,
+        "manager_env": state.manager_env,
         "system_capsule": {
             "cpu_percent": stats.cpu_percent,
             "cpu_temp_c": stats.cpu_temp_c,
@@ -622,6 +662,8 @@ async fn sync_mastermind_once(state: &AppState) {
                         color: "#076453".to_string(),
                         size: config::TileSize::Medium,
                         category: app.source.clone(),
+                        open_mode: None,
+                        managed_by: Some("mastermind".to_string()),
                     });
                     changed = true;
                 }
@@ -729,19 +771,39 @@ async fn refresh_icons_handler(State(state): State<AppState>) -> impl IntoRespon
 async fn events_sse_handler(
     State(state): State<AppState>,
 ) -> Sse<impl futures_util::Stream<Item = Result<Event, Infallible>>> {
-    let stream = futures_util::stream::unfold(state, |state| async move {
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-        let payload = {
-            let cache = state.cache.read().await;
-            serde_json::json!({
-                "status": if cache.mastermind_status.is_empty() { "token_missing" } else { &cache.mastermind_status },
-                "last_error": cache.mastermind_last_error,
-                "stale": cache.mastermind_stale,
-                "apps": cache.mastermind_apps,
-            })
-        };
-        let ev = Ok(Event::default().event("status").data(payload.to_string()));
-        Some((ev, state))
+    let rx = state.job_tx.subscribe();
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(3));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let stream = futures_util::stream::unfold((state, rx, interval), |(state, mut rx, mut interval)| async move {
+        tokio::select! {
+            _ = interval.tick() => {
+                let payload = {
+                    let cache = state.cache.read().await;
+                    serde_json::json!({
+                        "status": if cache.mastermind_status.is_empty() { "token_missing" } else { &cache.mastermind_status },
+                        "last_error": cache.mastermind_last_error,
+                        "stale": cache.mastermind_stale,
+                        "apps": cache.mastermind_apps,
+                    })
+                };
+                let ev = Ok(Event::default().event("status").data(payload.to_string()));
+                Some((ev, (state, rx, interval)))
+            }
+            job_res = rx.recv() => {
+                match job_res {
+                    Ok(job) => {
+                        let data = serde_json::to_string(&job).unwrap_or_else(|_| "{}".to_string());
+                        let ev = Ok(Event::default().event("job").data(data));
+                        Some((ev, (state, rx, interval)))
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let ev = Ok(Event::default().event("status").data("{\"lagged\":true}"));
+                        Some((ev, (state, rx, interval)))
+                    }
+                    Err(broadcast::error::RecvError::Closed) => None,
+                }
+            }
+        }
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
@@ -787,16 +849,7 @@ async fn service_toggle_handler(
     }
 
     let action = if payload.enable { "start" } else { "stop" };
-    let (api_url, token, insecure_tls) = {
-        let cfg = state.config.read().await;
-        (
-            cfg.mastermind_api_url.clone(),
-            cfg.mastermind_bridge_token.clone(),
-            cfg.mastermind_insecure_tls,
-        )
-    };
-
-    match control_mastermind_service(&api_url, &token, insecure_tls, &payload.slug, action).await {
+    match manager::control_app_service(&state, &payload.slug, action).await {
         Ok(msg) => {
             sync_mastermind_once(&state).await;
             Json(serde_json::json!({
@@ -902,6 +955,8 @@ async fn sync_discover_handler(State(state): State<AppState>) -> impl IntoRespon
                     color: "#076453".to_string(),
                     size: config::TileSize::Medium,
                     category: app.source,
+                    open_mode: None,
+                    managed_by: None,
                 });
             }
         }
@@ -953,6 +1008,8 @@ async fn update_config_handler(
         new_cfg.mastermind_bridge_token = existing.mastermind_bridge_token.clone();
         new_cfg.mastermind_insecure_tls = existing.mastermind_insecure_tls;
         new_cfg.enable_local_port_scan = existing.enable_local_port_scan;
+        new_cfg.catalog_sync_url = existing.catalog_sync_url.clone();
+        new_cfg.custom_catalog = existing.custom_catalog.clone();
     } else if new_cfg.mastermind_bridge_token == "***" {
         new_cfg.mastermind_bridge_token = existing.mastermind_bridge_token.clone();
     }
@@ -1007,6 +1064,451 @@ async fn update_yaml_handler(
         }
         Err(e) => (StatusCode::BAD_REQUEST, format!("Invalid YAML: {}", e)).into_response(),
     }
+}
+
+async fn build_catalog_response(state: &AppState) -> serde_json::Value {
+    let apps_defs = state.current_catalog().await;
+    let detected = manager::detect_all_apps_state(&apps_defs, &state.manager_env);
+    let (releases, hall_update, last_synced_unix, last_sync_error) = {
+        let cc = state.catalog_cache.read().await;
+        (
+            cc.releases.clone(),
+            cc.hall_update.clone(),
+            cc.last_synced_unix,
+            cc.last_sync_error.clone(),
+        )
+    };
+    let cfg = state.config.read().await;
+
+    let mut apps_json = Vec::with_capacity(apps_defs.len());
+    let mut updates_count = 0usize;
+    for app in &apps_defs {
+        let det = detected.get(&app.slug);
+        let rel = releases.get(&app.slug);
+        let arch_compatible = catalog::is_arch_compatible(app, &state.manager_env.arch);
+        let installed = det.map(|d| d.installed).unwrap_or(false);
+        let installed_version = det.and_then(|d| d.version.clone());
+        let latest_version = rel.map(|r| r.version.clone());
+        let update_available = match (installed, installed_version.as_deref(), latest_version.as_deref()) {
+            (true, Some(cur), Some(lat)) => catalog::is_newer_version(cur, lat),
+            _ => false,
+        };
+        if update_available {
+            updates_count += 1;
+        }
+        let deps = manager::check_dependencies(&app.optional_deps, &state.manager_env);
+        apps_json.push(serde_json::json!({
+            "slug": app.slug,
+            "name": app.name,
+            "repo": app.repo,
+            "description": app.description,
+            "category": app.category,
+            "default_port": app.default_port,
+            "color": app.color,
+            "embeddable": app.embeddable,
+            "is_custom": app.is_custom,
+            "arch_compatible": arch_compatible,
+            "installed": installed,
+            "running": det.map(|d| d.running).unwrap_or(false),
+            "healthy": det.map(|d| d.healthy).unwrap_or(false),
+            "legacy_detected": det.map(|d| d.legacy_detected).unwrap_or(false),
+            "installed_version": installed_version,
+            "latest_version": latest_version,
+            "update_available": update_available,
+            "release_url": rel.and_then(|r| r.html_url.clone()),
+            "asset_name": rel.and_then(|r| r.asset_name.clone()),
+            "asset_available": rel.map(|r| r.asset_available).unwrap_or(arch_compatible),
+            "checksum_available": rel.map(|r| r.checksum_url.is_some()).unwrap_or(false),
+            "port": det.and_then(|d| d.port).unwrap_or(app.default_port),
+            "unit_name": det.and_then(|d| d.unit_name.clone()),
+            "data_dir": det.map(|d| d.data_dir.clone()).unwrap_or_else(|| format!("/var/lib/{}", app.slug)),
+            "data_exists": det.map(|d| d.data_exists).unwrap_or(false),
+            "hdd_dir": det.map(|d| d.hdd_dir.clone()).unwrap_or_else(|| format!("/mnt/hdd1/{}", app.slug)),
+            "hdd_exists": det.map(|d| d.hdd_exists).unwrap_or(false),
+            "managed_by": det.and_then(|d| d.managed_by.clone()),
+            "dependencies": deps,
+        }));
+    }
+
+    let hall_status = hall_update.unwrap_or(catalog::HallUpdateStatus {
+        current_version: state.version.clone(),
+        latest_version: None,
+        update_available: false,
+        release_url: None,
+        asset_name: None,
+        download_url: None,
+        checksum_url: None,
+        last_error: None,
+    });
+    if hall_status.update_available {
+        updates_count += 1;
+    }
+    let recent_jobs: Vec<manager::JobEvent> = {
+        let jobs = state.recent_jobs.read().await;
+        jobs.iter().cloned().collect()
+    };
+
+    serde_json::json!({
+        "environment": state.manager_env,
+        "catalog_sync_url": cfg.catalog_sync_url,
+        "last_synced_unix": last_synced_unix,
+        "last_sync_error": last_sync_error,
+        "updates_count": updates_count,
+        "hall_update": hall_status,
+        "apps": apps_json,
+        "recent_jobs": recent_jobs,
+    })
+}
+
+async fn v2_catalog_handler(State(state): State<AppState>) -> impl IntoResponse {
+    Json(build_catalog_response(&state).await)
+}
+
+async fn v2_catalog_sync_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let sync_url = {
+        let cfg = state.config.read().await;
+        cfg.catalog_sync_url.clone()
+    };
+
+    let mut sync_err: Option<String> = None;
+    let remote_manifest = match catalog::fetch_remote_catalog(&sync_url).await {
+        Ok(m) => Some(m),
+        Err(e) => {
+            sync_err = Some(e);
+            None
+        }
+    };
+
+    let embedded = catalog::load_embedded_catalog();
+    let custom = {
+        let cfg = state.config.read().await;
+        cfg.custom_catalog.clone()
+    };
+    let merged = catalog::merge_catalogs(&embedded, remote_manifest.as_ref(), &custom);
+    let arch = state.manager_env.arch.clone();
+
+    let rel_results = futures_util::future::join_all(merged.iter().map(|app| {
+        let app = app.clone();
+        let arch = arch.clone();
+        async move {
+            let candidates = catalog::asset_candidates_for_arch(&app, &arch);
+            let res = catalog::fetch_github_latest_release(
+                &app.repo,
+                candidates,
+                app.checksum_asset.as_deref(),
+            )
+            .await;
+            (app.slug, res)
+        }
+    }))
+    .await;
+
+    let hall_update = catalog::fetch_hall_update_status(&state.version, &arch).await;
+
+    {
+        let mut cc = state.catalog_cache.write().await;
+        if remote_manifest.is_some() {
+            cc.remote_manifest = remote_manifest;
+        }
+        for (slug, res) in rel_results {
+            if let Ok(snap) = res {
+                cc.releases.insert(slug, snap);
+            }
+        }
+        cc.hall_update = Some(hall_update);
+        cc.last_synced_unix = Some(now_unix());
+        cc.last_sync_error = sync_err;
+    }
+
+    Json(build_catalog_response(&state).await)
+}
+
+#[derive(Deserialize)]
+struct CustomCatalogPayload {
+    slug: String,
+    name: String,
+    repo: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    category: String,
+    default_port: u16,
+    #[serde(default)]
+    arm64_asset: String,
+    #[serde(default)]
+    amd64_asset: String,
+    #[serde(default = "default_true_val")]
+    embeddable: bool,
+}
+
+fn default_true_val() -> bool {
+    true
+}
+
+async fn v2_add_custom_catalog_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<CustomCatalogPayload>,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "error": "Unauthorized" }))).into_response();
+    }
+    let clean_slug = match manager::validate_slug(&payload.slug) {
+        Ok(s) => s,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))).into_response(),
+    };
+    if payload.name.trim().is_empty() || !payload.repo.trim().contains('/') {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Nama dan repo (owner/nama) wajib diisi." })),
+        )
+            .into_response();
+    }
+    if payload.default_port < 1024 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": "Port default minimal 1024." })),
+        )
+            .into_response();
+    }
+
+    let def = catalog::CatalogAppDef {
+        slug: clean_slug.clone(),
+        name: payload.name.trim().to_string(),
+        repo: payload.repo.trim().trim_matches('/').to_string(),
+        description: payload.description.trim().to_string(),
+        category: if payload.category.trim().is_empty() {
+            "Custom".to_string()
+        } else {
+            payload.category.trim().to_string()
+        },
+        default_port: payload.default_port,
+        color: "#076453".to_string(),
+        checksum_asset: Some("checksums.txt".to_string()),
+        assets: catalog::CatalogAssets {
+            linux_arm64: if payload.arm64_asset.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![payload.arm64_asset.trim().to_string()]
+            },
+            linux_amd64: if payload.amd64_asset.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![payload.amd64_asset.trim().to_string()]
+            },
+            windows_amd64: Vec::new(),
+        },
+        args: Vec::new(),
+        env: BTreeMap::from([
+            ("PORT".to_string(), "{PORT}".to_string()),
+            ("DATA_DIR".to_string(), "{DATA_DIR}".to_string()),
+        ]),
+        legacy_units: vec![format!("{}.service", clean_slug)],
+        optional_deps: Vec::new(),
+        embeddable: payload.embeddable,
+        is_custom: true,
+    };
+
+    let mut cfg = state.config.write().await;
+    if let Some(existing) = cfg.custom_catalog.iter_mut().find(|a| a.slug == clean_slug) {
+        *existing = def;
+    } else {
+        cfg.custom_catalog.push(def);
+    }
+    if let Err(e) = save_config(&state.config_path, &cfg) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))).into_response();
+    }
+    Json(serde_json::json!({ "ok": true, "slug": clean_slug })).into_response()
+}
+
+async fn v2_delete_custom_catalog_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "error": "Unauthorized" }))).into_response();
+    }
+    let clean_slug = match manager::validate_slug(&slug) {
+        Ok(s) => s,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "ok": false, "error": e }))).into_response(),
+    };
+    let mut cfg = state.config.write().await;
+    let before = cfg.custom_catalog.len();
+    cfg.custom_catalog.retain(|a| a.slug != clean_slug);
+    if cfg.custom_catalog.len() == before {
+        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "ok": false, "error": "Aplikasi custom tidak ditemukan" }))).into_response();
+    }
+    if let Err(e) = save_config(&state.config_path, &cfg) {
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "ok": false, "error": e }))).into_response();
+    }
+    Json(serde_json::json!({ "ok": true, "slug": clean_slug })).into_response()
+}
+
+async fn v2_install_app_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "error": "Unauthorized" }))).into_response();
+    }
+    let bg_state = state.clone();
+    let slug_copy = slug.clone();
+    tokio::spawn(async move {
+        manager::run_install_or_update_job(bg_state, slug_copy, false).await;
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({ "ok": true, "slug": slug, "action": "install", "message": "Proses pemasangan dimulai. Pantau log progres secara langsung." })),
+    )
+        .into_response()
+}
+
+async fn v2_update_app_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "error": "Unauthorized" }))).into_response();
+    }
+    let bg_state = state.clone();
+    let slug_copy = slug.clone();
+    tokio::spawn(async move {
+        manager::run_install_or_update_job(bg_state, slug_copy, true).await;
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({ "ok": true, "slug": slug, "action": "update", "message": "Proses pembaruan dimulai. Pantau log progres secara langsung." })),
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct UninstallPayload {
+    #[serde(default)]
+    purge_data: bool,
+    #[serde(default)]
+    confirm_slug: Option<String>,
+}
+
+async fn v2_uninstall_app_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+    Json(payload): Json<UninstallPayload>,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "error": "Unauthorized" }))).into_response();
+    }
+    match manager::uninstall_app(
+        &state,
+        &slug,
+        payload.purge_data,
+        payload.confirm_slug.as_deref(),
+    )
+    .await
+    {
+        Ok((message, purged)) => Json(serde_json::json!({
+            "ok": true,
+            "slug": slug,
+            "purged": purged,
+            "message": message
+        }))
+        .into_response(),
+        Err((code, err)) => {
+            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_REQUEST);
+            (status, Json(serde_json::json!({ "ok": false, "error": err }))).into_response()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ControlAppPayload {
+    action: String,
+}
+
+async fn v2_control_app_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+    Json(payload): Json<ControlAppPayload>,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "error": "Unauthorized" }))).into_response();
+    }
+    match manager::control_app_service(&state, &slug, &payload.action).await {
+        Ok(msg) => Json(serde_json::json!({ "ok": true, "slug": slug, "message": msg })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct InstallDepPayload {
+    package: String,
+}
+
+async fn v2_install_dep_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(payload): Json<InstallDepPayload>,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "error": "Unauthorized" }))).into_response();
+    }
+    match manager::install_optional_dependency(&payload.package, &state.manager_env) {
+        Ok(msg) => Json(serde_json::json!({ "ok": true, "message": msg })).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn v2_proxy_apply_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "error": "Unauthorized" }))).into_response();
+    }
+    let cfg = state.config.read().await.clone();
+    let res = proxy_apply::apply_and_reload_proxy(
+        &cfg,
+        state.active_port,
+        state.manager_env.has_systemd,
+        state.manager_env.is_root,
+    );
+    let status = if res.ok {
+        StatusCode::OK
+    } else {
+        StatusCode::BAD_GATEWAY
+    };
+    (status, Json(res)).into_response()
+}
+
+async fn v2_self_update_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "error": "Unauthorized" }))).into_response();
+    }
+    let bg_state = state.clone();
+    tokio::spawn(async move {
+        manager::run_self_update_job(bg_state).await;
+    });
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({ "ok": true, "action": "self-update", "message": "Pemeriksaan dan pembaruan Bumiayu Hall dimulai." })),
+    )
+        .into_response()
 }
 
 async fn static_handler(req: Request) -> impl IntoResponse {
@@ -1064,6 +1566,7 @@ mod tests {
             cpu_temp_c: Some(46.5),
             ram_percent: 42.0,
         });
+        let (job_tx, _) = broadcast::channel(32);
 
         let cfg_arc = Arc::new(RwLock::new(cfg));
         let state = AppState {
@@ -1071,10 +1574,14 @@ mod tests {
             secrets: Arc::new(RwLock::new(secrets)),
             cache: Arc::new(RwLock::new(cache)),
             icon_store: Arc::new(icons::IconStore::new(icon_dir)),
+            manager_env: manager::ManagerEnvironment::safe_mock("linux-amd64"),
+            catalog_cache: Arc::new(RwLock::new(catalog::CatalogCache::default())),
+            job_tx,
+            recent_jobs: Arc::new(RwLock::new(VecDeque::new())),
             config_path,
             secrets_path,
             active_port: 1001,
-            version: "0.11.00".to_string(),
+            version: "2.0.00".to_string(),
             http_client: Client::new(),
         };
 
@@ -1144,6 +1651,8 @@ mod tests {
             color: "#076453".to_string(),
             size: config::TileSize::Medium,
             category: "Server Home".to_string(),
+            open_mode: None,
+            managed_by: None,
         });
 
         let resp = client
@@ -1181,12 +1690,118 @@ mod tests {
         assert!(perf_json["cpu_cores"].as_u64().unwrap() >= 1);
         assert!(perf_json["load_avg_1"].is_number());
 
-        // /p/anything/ should fall through to static SPA (or 404 if frontend not built), never proxy 502
         let proxy_resp = client
             .get(format!("{}/p/senandung/", base))
             .send()
             .await
             .unwrap();
         assert_ne!(proxy_resp.status(), reqwest::StatusCode::BAD_GATEWAY);
+    }
+
+    #[tokio::test]
+    async fn test_v2_catalog_and_admin_guards() {
+        let (base, admin_token, cfg_arc) = spawn_test_server().await;
+        let client = Client::new();
+
+        // Public GET /api/v2/catalog returns embedded apps
+        let cat_resp = client
+            .get(format!("{}/api/v2/catalog", base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cat_resp.status(), reqwest::StatusCode::OK);
+        let cat_json: serde_json::Value = cat_resp.json().await.unwrap();
+        assert_eq!(cat_json["environment"]["mode"], "safe_readonly");
+        let apps = cat_json["apps"].as_array().unwrap();
+        assert_eq!(apps.len(), 3);
+        let bugar = apps.iter().find(|a| a["slug"] == "bugar").unwrap();
+        assert_eq!(bugar["arch_compatible"], false);
+
+        // Unauthenticated mutation endpoints -> 401
+        for (method, path, body) in [
+            ("POST", "/api/v2/apps/senandung/install", serde_json::json!({})),
+            ("POST", "/api/v2/apps/senandung/update", serde_json::json!({})),
+            ("POST", "/api/v2/apps/senandung/uninstall", serde_json::json!({ "purge_data": false })),
+            ("POST", "/api/v2/apps/senandung/control", serde_json::json!({ "action": "start" })),
+            ("POST", "/api/v2/deps/install", serde_json::json!({ "package": "yt-dlp" })),
+            ("POST", "/api/v2/proxy/apply", serde_json::json!({})),
+            ("POST", "/api/v2/system/self-update", serde_json::json!({})),
+            ("POST", "/api/v2/catalog/custom", serde_json::json!({ "slug": "x", "name": "X", "repo": "a/b", "default_port": 9001 })),
+        ] {
+            let req = match method {
+                "POST" => client.post(format!("{}{}", base, path)).json(&body),
+                _ => unreachable!(),
+            };
+            let res = req.send().await.unwrap();
+            assert_eq!(res.status(), reqwest::StatusCode::UNAUTHORIZED, "path {}", path);
+        }
+
+        // Purge without matching confirm_slug -> 400
+        let bad_purge = client
+            .post(format!("{}/api/v2/apps/senandung/uninstall", base))
+            .header("X-Admin-Token", &admin_token)
+            .json(&serde_json::json!({ "purge_data": true, "confirm_slug": "wrong" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_purge.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        // Custom catalog add & delete persisted
+        let add_res = client
+            .post(format!("{}/api/v2/catalog/custom", base))
+            .header("X-Admin-Token", &admin_token)
+            .json(&serde_json::json!({
+                "slug": "catatan-uji",
+                "name": "Catatan Uji",
+                "repo": "faisalfa123/catatan-uji",
+                "default_port": 9091,
+                "category": "Utilitas",
+                "amd64_asset": "catatan-linux-amd64"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(add_res.status(), reqwest::StatusCode::OK);
+        assert_eq!(cfg_arc.read().await.custom_catalog.len(), 1);
+
+        let del_res = client
+            .delete(format!("{}/api/v2/catalog/custom/catatan-uji", base))
+            .header("X-Admin-Token", &admin_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del_res.status(), reqwest::StatusCode::OK);
+        assert!(cfg_arc.read().await.custom_catalog.is_empty());
+
+        // Proxy apply returns dry-run preview with frame-ancestors
+        {
+            let mut cfg = cfg_arc.write().await;
+            cfg.reverse_proxy.enabled = true;
+            cfg.reverse_proxy.base_domain = "home.lan".to_string();
+            cfg.tiles.push(TileItem {
+                id: "s-1".to_string(),
+                name: "Senandung".to_string(),
+                slug: "senandung".to_string(),
+                target_url: "http://127.0.0.1:8989".to_string(),
+                public_url: None,
+                icon: "music".to_string(),
+                icon_url: None,
+                color: "#076453".to_string(),
+                size: config::TileSize::Medium,
+                category: "Hiburan".to_string(),
+                open_mode: None,
+                managed_by: Some("hall".to_string()),
+            });
+        }
+        let proxy_apply_res = client
+            .post(format!("{}/api/v2/proxy/apply", base))
+            .header("X-Admin-Token", &admin_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(proxy_apply_res.status(), reqwest::StatusCode::OK);
+        let pj: serde_json::Value = proxy_apply_res.json().await.unwrap();
+        assert_eq!(pj["dry_run"], true);
+        assert!(pj["preview"].as_str().unwrap().contains("frame-ancestors"));
     }
 }

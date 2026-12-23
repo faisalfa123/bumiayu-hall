@@ -1,5 +1,31 @@
 # Changelog
 
+## [2.0.00] - 2026-12-23
+### Added & Changed (Major Architecture Release)
+- **Standalone App Manager & Katalog Hybrid (`src/catalog.rs`, `src/manager.rs`, `catalog.json`)**:
+  - Bumiayu Hall v2 kini mengelola pemasangan, pembaruan, kontrol service (`start`/`stop`/`restart`), dan pencopotan aplikasi secara mandiri via `systemd` tanpa wajib bergantung pada Mastermind v2 (integrasi Mastermind dipindahkan ke mode opsional/legacy).
+  - Menyertakan katalog bawaan tertanam untuk **Senandung** (`:8989`), **Bugar** (`:8080`, ditandai `Khusus ARM64` pada host amd64), dan **DompetMungil** (`:1100`), ditambah sinkronisasi online ke `catalog.json` serta dukungan tambah/hapus aplikasi custom (`POST /api/v2/catalog/custom`, `DELETE /api/v2/catalog/custom/:slug`).
+  - Mendeteksi instalasi lama (`senandung.service`, `bugar.service`, `dompetmungil.service`, `bumiayu-*.service`) tanpa menimpa folder data `/var/lib/<slug>` maupun `/mnt/hdd1/<slug>`.
+  - Menambahkan mode aman otomatis (`safe_readonly`) saat berjalan di Windows atau Linux tanpa `systemd`/non-root sehingga Launcher, Mode Kantor, dan Katalog tetap berjalan tanpa error.
+- **Pengaman Update, Uninstall, & Dependensi**:
+  - Verifikasi SHA-256 opsional dari `checksums.txt` (membatalkan instalasi bila hash tidak cocok; mencatat peringatan di log bila `checksums.txt` tidak tersedia).
+  - Cadangan binary lama (`.bak`), health-check HTTP/TCP hingga 15 detik, dan auto-rollback bila service baru gagal menyala.
+  - Kebijakan uninstall aman secara default (mempertahankan `/var/lib/<slug>` dan `/mnt/hdd1/<slug>`); penghapusan permanen `/var/lib/<slug>` wajib melewati konfirmasi ganda dengan mengetik ulang slug aplikasi.
+  - Pemeriksaan dan pemasangan dependensi opsional dengan allowlist ketat (`yt-dlp`, `ffmpeg`).
+  - Stream progres real-time via SSE `GET /api/v1/events` (`event: job`) dan fitur Cek & Self-Update Bumiayu Hall (`POST /api/v2/system/self-update`).
+- **Mode Kantor Keep-Alive & Mini-Dock (`OfficeWorkspace.tsx`, `ActiveAppsDock.tsx`)**:
+  - Membuka aplikasi di dalam wadah `iframe` persisten agar audio, WebSocket, dan state (misal Senandung Room Play) tetap berjalan saat di-minimize atau berpindah ke aplikasi lain seperti Bugar.
+  - Mini-Dock aplikasi aktif tampil tepat di atas navigasi bawah untuk pemulihan 1 ketukan atau penutupan untuk membebaskan RAM browser.
+  - Membatasi sesi aktif menjadi maksimal 3 aplikasi (mode normal) dan 2 aplikasi (Mode Ringan) dengan dialog konfirmasi saat batas penuh, deteksi mixed content HTTPS ke HTTP, serta tombol cepat **Tab Baru** di setiap kartu dan bar ruang kerja.
+- **Auto-Port Pintar & Reroute Reverse Proxy (`src/proxy_apply.rs`, `proxyConfigGen.ts`)**:
+  - Memilih port default aplikasi atau menggeser `+1` jika port bentrok, mendaftarkan Tile otomatis ke `config.yaml`, dan menyegarkan konfigurasi Caddy/Nginx dengan header `Content-Security-Policy: frame-ancestors 'self' <scheme>://hall.<domain>` serta penghapusan `X-Frame-Options` pada blok aplikasi.
+  - Endpoint `POST /api/v2/proxy/apply` (Admin) mendukung validasi konfigurasi, cadangan `.bak`, dan reload otomatis.
+- **Navigasi 4 Tab Baru & Pembersihan `antislop` (`DESIGN.md`, `docs/ARCHITECTURE.md`)**:
+  - Mengganti tab `3D · Soon` dengan tab **Katalog**, memindahkan ringkasan **Alur Rute & Topologi Jaringan** ke tab **Performa**, serta menghapus `Topology3DTab.tsx`.
+  - Menerapkan aturan `DESIGN.md` dan `antislop` Mode 1: menghapus pola titik `.ghibli-bg`, menghapus sparkle dekoratif di header, menghentikan seluruh animasi loop > 5 detik, menyesuaikan kontras status mode siang agar lolos WCAG AA (`>= 4.5:1` teks / `>= 3:1` UI), memperbaiki semantik `AppTileCard` (tanpa `<button>` di dalam `<a>`), serta menaikkan tap target mobile minimal 44px.
+- **Installer CLI/TUI v2 (`deploy/install.sh`)**: Menambahkan menu pilihan aplikasi katalog (`whiptail` atau prompt bernomor dengan opsi `--skip-apps`/`--non-interactive`), cadangan `.bak`, verifikasi SHA-256 opsional, dan health-check otomatis.
+- **Kompatibilitas**: Skema `config.yaml` v1 tetap kompatibel penuh karena seluruh field baru (`office`, `catalog_sync_url`, `custom_catalog`, `reverse_proxy.config_path`, `reverse_proxy.auto_reload`, `tiles[].open_mode`, `tiles[].managed_by`) memakai `#[serde(default)]`.
+
 ## [1.0.00] - 2026-12-23
 ### Added & Released (Stable Milestone)
 - **Rilis Stabil Pertama (`v1.0.00`)**: Mengonsolidasikan seluruh fitur seri `v0.1.00` hingga `v0.11.00` menjadi rilis stabil arsip di branch `v1-stable` dan tag `v1.0.00` sebelum pengembangan arsitektur v2.

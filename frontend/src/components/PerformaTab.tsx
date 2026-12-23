@@ -1,12 +1,22 @@
 import { useMemo, useState } from 'react';
 import { RefreshCw, RotateCcw } from 'lucide-react';
-import { MobilePerformanceResponse, SystemCapsule } from '../types';
+import {
+  DashboardTile,
+  MobilePerformanceResponse,
+  ReverseProxyConfig,
+  SystemCapsule,
+  SystemInfo,
+} from '../types';
+import { resolveAppUrl } from '../utils/urlResolver';
 
 type TimeRange = '15m' | '1j' | '24j';
 
 interface PerformaTabProps {
   perf: MobilePerformanceResponse | null;
   capsule?: SystemCapsule;
+  tiles?: DashboardTile[];
+  reverseProxy?: ReverseProxyConfig | null;
+  systemInfo?: SystemInfo | null;
   loading: boolean;
   loadError: string | null;
   onRefresh: () => Promise<void>;
@@ -30,6 +40,9 @@ function formatUptime(hours: number): string {
 export function PerformaTab({
   perf,
   capsule,
+  tiles = [],
+  reverseProxy = null,
+  systemInfo = null,
   loading,
   loadError,
   onRefresh,
@@ -141,10 +154,10 @@ export function PerformaTab({
                 role="tab"
                 aria-selected={active}
                 onClick={() => setRange(r)}
-                className={`min-h-[36px] px-md py-1 rounded-pill font-label text-label-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary active:scale-[0.96] transition-[transform,colors] duration-filter-switch ease-filter-switch ${
+                className={`min-h-[44px] px-md py-1 rounded-pill font-label text-label-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary active:scale-[0.96] transition-[transform,colors] duration-filter-switch ease-filter-switch ${
                   active
                     ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
-                    : 'bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline-variant dark:border-dark-outline-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'
+                    : 'bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface-variant dark:text-dark-on-surface-variant border border-light-outline dark:border-dark-outline hover:text-light-on-surface dark:hover:text-dark-on-surface'
                 }`}
               >
                 {r}
@@ -158,7 +171,7 @@ export function PerformaTab({
           type="button"
           onClick={handleRefresh}
           disabled={refreshing}
-          className="cel-card inline-flex items-center justify-center gap-xs min-h-[40px] px-md py-1.5 rounded-pill bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm hover:border-light-primary dark:hover:border-dark-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary active:translate-y-[2px] transition-[transform,colors] duration-press ease-press disabled:opacity-60"
+          className="cel-card inline-flex items-center justify-center gap-xs min-h-[44px] px-md py-1.5 rounded-pill bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface border border-light-outline dark:border-dark-outline font-label text-label-sm hover:border-light-primary dark:hover:border-dark-primary active:translate-y-[2px] transition-[transform,colors] duration-press ease-press disabled:opacity-60"
         >
           <RefreshCw
             className={`w-4 h-4 text-light-primary dark:text-dark-primary ${
@@ -176,8 +189,12 @@ export function PerformaTab({
           {[0, 1, 2, 3].map((i) => (
             <div
               key={i}
-              className="min-h-[104px] rounded-telemetry bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-card-padding animate-pulse"
-            />
+              className="min-h-[104px] rounded-telemetry bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant p-card-padding"
+            >
+              <span className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Memuat...
+              </span>
+            </div>
           ))}
         </div>
       ) : (
@@ -263,7 +280,7 @@ export function PerformaTab({
               <span className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
                 Uptime
               </span>
-              <span className="w-2.5 h-2.5 rounded-full bg-status-live animate-live-breathe" aria-hidden="true" />
+              <span className="w-2.5 h-2.5 rounded-full bg-light-primary dark:bg-status-live" aria-hidden="true" />
             </div>
             <div>
               <p className="font-mono text-telemetry-value text-light-on-surface dark:text-dark-on-surface tabular-nums">
@@ -328,7 +345,7 @@ export function PerformaTab({
                   strokeDasharray="3 3"
                 />
                 <polyline
-                  className="animate-draw-spark text-light-primary dark:text-dark-primary"
+                  className="text-light-primary dark:text-dark-primary"
                   fill="none"
                   stroke="currentColor"
                   strokeWidth="2.2"
@@ -340,8 +357,7 @@ export function PerformaTab({
                   cx={sparkData.lastX}
                   cy={sparkData.lastY}
                   r="3.5"
-                  fill="#10B981"
-                  className="animate-live-breathe"
+                  className="fill-light-primary dark:fill-dark-primary"
                 />
               </svg>
               <div className="flex items-center justify-between font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
@@ -425,7 +441,7 @@ export function PerformaTab({
               >
                 <div className="flex items-center gap-md min-w-0">
                   <span
-                    className="w-2.5 h-2.5 rounded-full bg-status-live animate-live-breathe shrink-0"
+                    className="w-2.5 h-2.5 rounded-full bg-light-primary dark:bg-status-live shrink-0"
                     aria-hidden="true"
                   />
                   <div className="min-w-0">
@@ -442,6 +458,89 @@ export function PerformaTab({
                 </span>
               </div>
             ))
+          )}
+        </div>
+      </section>
+
+      {/* Network Route Topology Summary */}
+      <section aria-label="Alur rute dan topologi jaringan" className="flex flex-col gap-md">
+        <div className="flex items-center justify-between gap-sm">
+          <h2 className="font-label text-section-label uppercase text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            Alur Rute &amp; Topologi Jaringan
+          </h2>
+          <span className="font-mono text-telemetry-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+            {reverseProxy?.enabled && reverseProxy.base_domain?.trim()
+              ? `Subdomain (${reverseProxy.engine})`
+              : 'Direct Port'}
+          </span>
+        </div>
+
+        <div className="cel-card bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline rounded-card p-card-padding space-y-md">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-sm font-body text-card-subtitle">
+            <div className="p-sm rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant">
+              <p className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                1. Jaringan Akses
+              </p>
+              <p className="font-mono text-telemetry-mono-sm text-light-on-surface dark:text-dark-on-surface mt-xs">
+                {capsule?.tailscale_ip || systemInfo?.tailscale_ip
+                  ? `Tailscale (${capsule?.tailscale_ip || systemInfo?.tailscale_ip})`
+                  : `LAN (${capsule?.lan_ip || systemInfo?.lan_ip || '127.0.0.1'})`}
+              </p>
+            </div>
+            <div className="p-sm rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant">
+              <p className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                2. Jalur Reroute
+              </p>
+              <p className="font-mono text-telemetry-mono-sm text-light-on-surface dark:text-dark-on-surface mt-xs">
+                {reverseProxy?.enabled && reverseProxy.base_domain?.trim()
+                  ? `*.${reverseProxy.base_domain} (${reverseProxy.scheme})`
+                  : `Direct Port (:${capsule?.active_port ?? systemInfo?.active_port ?? 1001})`}
+              </p>
+            </div>
+            <div className="p-sm rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant">
+              <p className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                3. Wadah Aplikasi
+              </p>
+              <p className="font-mono text-telemetry-mono-sm text-light-on-surface dark:text-dark-on-surface mt-xs">
+                Bumiayu Hall v{capsule?.version ?? systemInfo?.version ?? '2.0.00'}
+              </p>
+            </div>
+          </div>
+
+          {tiles.length === 0 ? (
+            <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Belum ada aplikasi terdaftar dalam rute. Pasang aplikasi lewat tab Katalog atau tambahkan di Pengaturan.
+            </p>
+          ) : (
+            <div className="divide-y divide-light-outline-variant dark:divide-dark-outline-variant border border-light-outline-variant dark:border-dark-outline-variant rounded-sm bg-light-surface dark:bg-dark-surface overflow-hidden">
+              {tiles.map((t) => {
+                const resolved = resolveAppUrl(t, reverseProxy);
+                const isLive = (t.status || 'Live') === 'Live';
+                return (
+                  <div
+                    key={t.id}
+                    className="flex flex-wrap items-center justify-between gap-sm px-md py-sm"
+                  >
+                    <div className="flex items-center gap-sm min-w-0">
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          isLive
+                            ? 'bg-light-primary dark:bg-status-live'
+                            : 'bg-light-tertiary dark:bg-status-warn'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface truncate">
+                        {t.name}
+                      </span>
+                    </div>
+                    <span className="font-mono text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                      {resolved.displayLabel} ({t.status || 'Live'})
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
       </section>

@@ -7,6 +7,9 @@
   a[href],
   select,
   summary,
+  label[for],
+  input[type='checkbox'],
+  input[type='radio'],
   [role='button'],
   [role='tab'],
   [role='switch'] {
@@ -14,19 +17,20 @@
   }
 
   button:disabled,
+  input:disabled,
+  select:disabled,
   [aria-disabled='true'] {
     cursor: not-allowed;
   }
-}
 
-.ghibli-bg {
-  background-image: radial-gradient(#bec9c4 1px, transparent 1px);
-  background-size: 16px 16px;
-}
+  :focus-visible {
+    outline: 2px solid #076453;
+    outline-offset: 2px;
+  }
 
-html.dark .ghibli-bg {
-  background-image: radial-gradient(#3f4945 1px, transparent 1px);
-  background-size: 16px 16px;
+  html.dark :focus-visible {
+    outline-color: #88D5C0;
+  }
 }
 
 .cel-card {
@@ -61,38 +65,10 @@ html.dark .cel-card-interactive:active {
   box-shadow: 0 1px 0 #88d5c0;
 }
 
-@keyframes live-breathe {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.45;
-    transform: scale(0.88);
-  }
-}
-
-.animate-live-breathe {
-  animation: live-breathe 2.4s ease-in-out infinite;
-}
-
-@keyframes mascot-float {
-  0%, 100% {
-    transform: translateY(0px);
-  }
-  50% {
-    transform: translateY(-2.5px);
-  }
-}
-
-.animate-mascot-float {
-  animation: mascot-float 3.2s ease-in-out infinite;
-}
-
 @keyframes anime-pop {
   from {
     opacity: 0;
-    transform: translateY(10px) scale(0.96);
+    transform: translateY(8px) scale(0.98);
   }
   to {
     opacity: 1;
@@ -101,50 +77,7 @@ html.dark .cel-card-interactive:active {
 }
 
 .animate-anime-pop {
-  animation: anime-pop 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
-}
-
-@keyframes twinkle-soft {
-  0%, 100% {
-    opacity: 0.9;
-    transform: scale(1) rotate(0deg);
-  }
-  50% {
-    opacity: 0.45;
-    transform: scale(0.82) rotate(12deg);
-  }
-}
-
-.animate-twinkle-soft {
-  animation: twinkle-soft 2.8s ease-in-out infinite;
-  transform-origin: center;
-}
-
-@keyframes nav-float {
-  0%, 100% {
-    transform: translateY(0px);
-  }
-  50% {
-    transform: translateY(-3px);
-  }
-}
-
-.animate-nav-float {
-  animation: nav-float 2.2s ease-in-out infinite;
-}
-
-@keyframes draw-spark {
-  from {
-    stroke-dashoffset: 420;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-
-.animate-draw-spark {
-  stroke-dasharray: 420;
-  animation: draw-spark 700ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: anime-pop 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes spin-once {
@@ -160,79 +93,15 @@ html.dark .cel-card-interactive:active {
   animation: spin-once 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-@keyframes flow-dash {
-  to {
-    stroke-dashoffset: -14;
-  }
-}
-
-.animate-flow-dash {
-  animation: flow-dash 1.2s linear infinite;
-}
-
-@keyframes packet-drop {
-  0% {
-    transform: translateY(0px);
-    opacity: 0;
-  }
-  20% {
-    opacity: 1;
-  }
-  80% {
-    opacity: 1;
-  }
-  100% {
-    transform: translateY(20px);
-    opacity: 0;
-  }
-}
-
-.animate-packet-drop {
-  animation: packet-drop 1.4s ease-in-out infinite;
-}
-
-@keyframes bell-ring {
-  0%, 100% {
-    transform: rotate(0deg);
-  }
-  25% {
-    transform: rotate(14deg);
-  }
-  50% {
-    transform: rotate(-12deg);
-  }
-  75% {
-    transform: rotate(8deg);
-  }
-}
-
-.animate-bell-ring {
-  animation: bell-ring 360ms ease-in-out;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .animate-live-breathe,
-  .animate-mascot-float,
   .animate-anime-pop,
-  .animate-twinkle-soft,
-  .animate-nav-float,
-  .animate-draw-spark,
-  .animate-spin-once,
-  .animate-flow-dash,
-  .animate-packet-drop,
-  .animate-bell-ring {
+  .animate-spin-once {
     animation: none !important;
   }
 }
 
-html.lite-mode .animate-live-breathe,
-html.lite-mode .animate-mascot-float,
 html.lite-mode .animate-anime-pop,
-html.lite-mode .animate-twinkle-soft,
-html.lite-mode .animate-nav-float,
-html.lite-mode .animate-draw-spark,
-html.lite-mode .animate-flow-dash,
-html.lite-mode .animate-packet-drop {
+html.lite-mode .animate-spin-once {
   animation: none !important;
 }
 

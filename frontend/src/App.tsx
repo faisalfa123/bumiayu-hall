@@ -1,24 +1,36 @@
 import { useCallback, useEffect, useState } from 'react';
+import { X } from 'lucide-react';
 import {
   AppConfig,
+  CatalogResponse,
   DashboardTile,
+  JobEvent,
   MobileDashboardResponse,
   MobilePerformanceResponse,
+  OfficeSession,
   SystemInfo,
 } from './types';
+import { ActiveAppsDock } from './components/ActiveAppsDock';
 import { BottomNav } from './components/BottomNav';
+import { CatalogTab } from './components/CatalogTab';
 import { HomeTab } from './components/HomeTab';
+import { OfficeWorkspace } from './components/OfficeWorkspace';
 import { OnboardingGuide } from './components/OnboardingGuide';
 import { PerformaTab } from './components/PerformaTab';
 import { SettingsTab } from './components/SettingsTab';
 import { BottomTab, TopHeader } from './components/TopHeader';
-import { Topology3DTab } from './components/Topology3DTab';
+import { resolveAppUrl } from './utils/urlResolver';
 
 export default function App() {
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [dashboard, setDashboard] = useState<MobileDashboardResponse | null>(null);
   const [perf, setPerf] = useState<MobilePerformanceResponse | null>(null);
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
+
+  const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [jobLogs, setJobLogs] = useState<JobEvent[]>([]);
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -47,6 +59,11 @@ export default function App() {
   const [serviceStates, setServiceStates] = useState<Record<string, boolean>>({});
   const [guideOpen, setGuideOpen] = useState(false);
   const [iconCacheBust, setIconCacheBust] = useState<number>(0);
+
+  // Mode Kantor Keep-Alive Pool
+  const [officeSessions, setOfficeSessions] = useState<OfficeSession[]>([]);
+  const [focusedOfficeSlug, setFocusedOfficeSlug] = useState<string | null>(null);
+  const [pendingEvictTile, setPendingEvictTile] = useState<DashboardTile | null>(null);
 
   const isAdmin = Boolean(adminToken);
 
@@ -84,6 +101,35 @@ export default function App() {
       } catch {}
       return next;
     });
+  }, []);
+
+  const loadCatalog = useCallback(async () => {
+    try {
+      const res = await fetch('/api/v2/catalog');
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data: CatalogResponse = await res.json();
+      setCatalog(data);
+      if (data.recent_jobs && data.recent_jobs.length > 0) {
+        setJobLogs((prev) => (prev.length === 0 ? data.recent_jobs : prev));
+      }
+      setCatalogError(null);
+    } catch (err) {
+      setCatalogError(err instanceof Error ? err.message : 'Gagal memuat katalog.');
+    } finally {
+      setCatalogLoading(false);
+    }
+  }, []);
+
+  const syncCatalog = useCallback(async () => {
+    const res = await fetch('/api/v2/catalog/sync', { method: 'POST' });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const data: CatalogResponse = await res.json();
+    setCatalog(data);
+    setCatalogError(null);
   }, []);
 
   const loadData = useCallback(async () => {
@@ -142,13 +188,47 @@ export default function App() {
 
   useEffect(() => {
     loadData();
-  }, [loadData]);
+    loadCatalog();
+  }, [loadData, loadCatalog]);
 
   useEffect(() => {
     if (!autoRefresh) return;
     const timer = setInterval(refreshTelemetryOnly, 10000);
     return () => clearInterval(timer);
   }, [autoRefresh, refreshTelemetryOnly]);
+
+  // Real-time SSE listener for install/update/self-update progress jobs
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return;
+    const es = new EventSource('/api/v1/events');
+    const onJob = (ev: MessageEvent) => {
+      try {
+        const parsed: JobEvent = JSON.parse(ev.data);
+        setJobLogs((prev) => [...prev.slice(-79), parsed]);
+        if (parsed.done) {
+          loadCatalog();
+          loadData();
+        }
+      } catch {}
+    };
+    es.addEventListener('job', onJob as EventListener);
+    return () => {
+      es.removeEventListener('job', onJob as EventListener);
+      es.close();
+    };
+  }, [loadCatalog, loadData]);
+
+  // Escape closes Eviction Confirmation dialog
+  useEffect(() => {
+    if (!pendingEvictTile) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPendingEvictTile(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingEvictTile]);
 
   const handleSaveConfig = async (
     newCfg: AppConfig,
@@ -179,6 +259,7 @@ export default function App() {
       setConfig(updated);
       setIconCacheBust(Date.now());
       await loadData();
+      await loadCatalog();
     }
   };
 
@@ -214,6 +295,7 @@ export default function App() {
       body: JSON.stringify({ slug, enable, admin_token: adminToken }),
     });
     await refreshTelemetryOnly();
+    await loadCatalog();
   };
 
   const tiles: DashboardTile[] = dashboard?.application_tiles ?? config?.tiles ?? [];
@@ -226,124 +308,340 @@ export default function App() {
     systemInfo?.lan_ip ||
     window.location.hostname;
   const activeReverseProxy = config?.reverse_proxy ?? dashboard?.reverse_proxy ?? null;
+  const defaultOpenMode =
+    config?.office?.default_open_mode ?? dashboard?.office?.default_open_mode ?? 'office';
+  const maxOfficeSessions = liteMode
+    ? config?.office?.max_active_lite ?? dashboard?.office?.max_active_lite ?? 2
+    : config?.office?.max_active_normal ?? dashboard?.office?.max_active_normal ?? 3;
+
+  const createOfficeSession = (tile: DashboardTile): OfficeSession => {
+    const resolved = resolveAppUrl(tile, activeReverseProxy);
+    const mixedContent =
+      typeof window !== 'undefined' &&
+      window.location.protocol === 'https:' &&
+      resolved.href.startsWith('http://');
+    const now = Date.now();
+    return {
+      slug: tile.slug,
+      tile,
+      url: resolved.href,
+      modeLabel:
+        resolved.mode === 'subdomain'
+          ? 'Subdomain'
+          : resolved.mode === 'custom'
+          ? 'URL Kustom'
+          : 'Direct Port',
+      openedAt: now,
+      lastFocusedAt: now,
+      mixedContent,
+      hintDismissed: false,
+    };
+  };
+
+  const handleOpenApp = (tile: DashboardTile) => {
+    const resolved = resolveAppUrl(tile, activeReverseProxy);
+    const effectiveMode = tile.open_mode || defaultOpenMode || 'office';
+    if (effectiveMode === 'new_tab') {
+      window.open(resolved.href, '_blank', 'noopener,noreferrer');
+      return;
+    }
+
+    const exists = officeSessions.some((s) => s.slug === tile.slug);
+    if (exists) {
+      setOfficeSessions((prev) =>
+        prev.map((s) =>
+          s.slug === tile.slug ? { ...s, lastFocusedAt: Date.now() } : s
+        )
+      );
+      setFocusedOfficeSlug(tile.slug);
+      return;
+    }
+
+    if (officeSessions.length >= maxOfficeSessions) {
+      setPendingEvictTile(tile);
+      return;
+    }
+
+    const session = createOfficeSession(tile);
+    setOfficeSessions((prev) => [...prev, session]);
+    setFocusedOfficeSlug(tile.slug);
+  };
+
+  const handleOpenInstalledBySlug = (slug: string) => {
+    const found = tiles.find((t) => t.slug === slug);
+    if (found) {
+      handleOpenApp(found);
+      return;
+    }
+    const catApp = catalog?.apps.find((a) => a.slug === slug);
+    if (catApp) {
+      const synthetic: DashboardTile = {
+        id: `${catApp.slug}-hall`,
+        name: catApp.name,
+        slug: catApp.slug,
+        target_url: `http://127.0.0.1:${catApp.port}`,
+        icon: 'app',
+        color: catApp.color,
+        size: 'medium',
+        category: catApp.category,
+        open_mode: catApp.embeddable ? 'office' : 'new_tab',
+        managed_by: catApp.managed_by || 'hall',
+        status: catApp.running ? 'Live' : 'Stopped',
+      };
+      handleOpenApp(synthetic);
+    }
+  };
+
+  const oldestSession = officeSessions.reduce<OfficeSession | null>(
+    (acc, cur) => (!acc || cur.lastFocusedAt < acc.lastFocusedAt ? cur : acc),
+    null
+  );
+
+  const handleConfirmEvictAndOpen = () => {
+    if (!pendingEvictTile) return;
+    const nextSession = createOfficeSession(pendingEvictTile);
+    setOfficeSessions((prev) => {
+      const sorted = [...prev].sort((a, b) => a.lastFocusedAt - b.lastFocusedAt);
+      const dropSlug = sorted[0]?.slug;
+      const kept = prev.filter((s) => s.slug !== dropSlug);
+      return [...kept, nextSession];
+    });
+    setFocusedOfficeSlug(pendingEvictTile.slug);
+    setPendingEvictTile(null);
+  };
+
+  const handleCloseOfficeSession = (slug: string) => {
+    setOfficeSessions((prev) => prev.filter((s) => s.slug !== slug));
+    setFocusedOfficeSlug((prev) => (prev === slug ? null : prev));
+  };
+
+  const handleRestoreOfficeSession = (slug: string) => {
+    setOfficeSessions((prev) =>
+      prev.map((s) => (s.slug === slug ? { ...s, lastFocusedAt: Date.now() } : s))
+    );
+    setFocusedOfficeSlug(slug);
+  };
+
+  const handleDismissOfficeHint = (slug: string) => {
+    setOfficeSessions((prev) =>
+      prev.map((s) => (s.slug === slug ? { ...s, hintDismissed: true } : s))
+    );
+  };
+
+  const dockVisible = officeSessions.length > 0 && focusedOfficeSlug === null;
+  const shellHidden = focusedOfficeSlug !== null;
 
   return (
-    <div className="min-h-screen w-full max-w-md md:max-w-2xl mx-auto flex flex-col px-page-margin pt-page-margin pb-bottom-clearance gap-section-gap">
-      <TopHeader
-        title={config?.title ?? 'Bumiayu Hall'}
-        userName={userName}
-        avatarUrl={avatarUrl}
-        hostDisplay={hostDisplay}
-        ipDisplay={ipDisplay}
-        isAdmin={isAdmin}
-        isDark={isDark}
-        isOnline={!loadError}
-        activeTab={activeTab}
-        onToggleTheme={toggleTheme}
-        onOpenSettings={() => setActiveTab('settings')}
-      />
-
-      {activeTab === 'home' && (
-        <HomeTab
+    <>
+      <div
+        aria-hidden={shellHidden}
+        className={`min-h-screen w-full max-w-md md:max-w-2xl lg:max-w-4xl mx-auto flex flex-col px-page-margin pt-page-margin ${
+          dockVisible ? 'pb-36' : 'pb-bottom-clearance'
+        } gap-section-gap ${shellHidden ? 'invisible pointer-events-none' : ''}`}
+      >
+        <TopHeader
+          title={config?.title ?? 'Bumiayu Hall'}
           userName={userName}
-          tiles={tiles}
-          capsule={capsule}
-          reverseProxy={activeReverseProxy}
+          avatarUrl={avatarUrl}
+          hostDisplay={hostDisplay}
+          ipDisplay={ipDisplay}
           isAdmin={isAdmin}
-          serviceStates={serviceStates}
-          iconCacheBust={iconCacheBust}
-          loading={loading}
-          loadError={loadError}
-          onRetry={loadData}
-          onToggleService={toggleService}
+          isDark={isDark}
+          isOnline={!loadError}
+          activeTab={activeTab}
+          onToggleTheme={toggleTheme}
           onOpenSettings={() => setActiveTab('settings')}
         />
-      )}
 
-      {activeTab === 'perf' && (
-        <PerformaTab
-          perf={perf}
-          capsule={capsule}
-          loading={loading}
-          loadError={loadError}
-          onRefresh={refreshTelemetryOnly}
-        />
-      )}
-
-      {activeTab === 'space3d' && config && (
-        <Topology3DTab
-          config={config}
-          tiles={tiles}
-          capsule={capsule}
-          systemInfo={systemInfo}
-          mastermindStatus={dashboard?.mastermind ?? null}
-          osName={perf?.os_name}
-          liteMode={liteMode}
-          onSaveConfig={async (nextCfg) => {
-            await handleSaveConfig(nextCfg);
-          }}
-        />
-      )}
-
-      {activeTab === 'settings' && (
-        config ? (
-          <SettingsTab
-            config={config}
-            capsule={capsule}
-            systemInfo={systemInfo}
-            mastermindStatus={dashboard?.mastermind ?? null}
-            adminToken={adminToken}
-            isAdmin={isAdmin}
+        {activeTab === 'home' && (
+          <HomeTab
             userName={userName}
-            avatarUrl={avatarUrl}
-            isDark={isDark}
-            liteMode={liteMode}
-            autoRefresh={autoRefresh}
+            tiles={tiles}
+            capsule={capsule}
+            reverseProxy={activeReverseProxy}
+            defaultOpenMode={defaultOpenMode}
+            officeSlugs={officeSessions.map((s) => s.slug)}
+            focusedOfficeSlug={focusedOfficeSlug}
+            isAdmin={isAdmin}
+            serviceStates={serviceStates}
             iconCacheBust={iconCacheBust}
-            onToggleTheme={toggleTheme}
-            onToggleLiteMode={toggleLiteMode}
-            onToggleAutoRefresh={toggleAutoRefresh}
-            onChangeUserName={(name) => {
-              setUserName(name);
-              localStorage.setItem('bumiayu_user_name', name);
-            }}
-            onChangeAvatarUrl={(url) => {
-              setAvatarUrl(url);
-              localStorage.setItem('bumiayu_avatar', url);
-            }}
-            onSaveConfig={handleSaveConfig}
-            onSyncServerApps={handleSyncServerApps}
-            onIconsRefreshed={() => setIconCacheBust(Date.now())}
-            onReloadAll={loadData}
-            onReplayGuide={() => setGuideOpen(true)}
-            onAdminLogin={handleAdminLogin}
-            onLockAdmin={handleLockAdmin}
+            loading={loading}
+            loadError={loadError}
+            onRetry={loadData}
+            onOpenApp={handleOpenApp}
+            onToggleService={toggleService}
+            onOpenCatalog={() => setActiveTab('catalog')}
+            onOpenSettings={() => setActiveTab('settings')}
           />
-        ) : (
-          <div className="cel-card bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-card p-xl text-center space-y-md">
-            <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              {loadError ? `Gagal memuat konfigurasi: ${loadError}` : 'Memuat konfigurasi server...'}
-            </p>
-            {loadError && (
+        )}
+
+        {activeTab === 'catalog' && (
+          <CatalogTab
+            catalog={catalog}
+            loading={catalogLoading}
+            error={catalogError}
+            isAdmin={isAdmin}
+            adminToken={adminToken}
+            jobLogs={jobLogs}
+            onRefresh={loadCatalog}
+            onSync={syncCatalog}
+            onReloadDashboard={loadData}
+            onOpenSettingsAdmin={() => setActiveTab('settings')}
+            onOpenInstalledApp={handleOpenInstalledBySlug}
+          />
+        )}
+
+        {activeTab === 'perf' && (
+          <PerformaTab
+            perf={perf}
+            capsule={capsule}
+            tiles={tiles}
+            reverseProxy={activeReverseProxy}
+            systemInfo={systemInfo}
+            loading={loading}
+            loadError={loadError}
+            onRefresh={refreshTelemetryOnly}
+          />
+        )}
+
+        {activeTab === 'settings' && (
+          config ? (
+            <SettingsTab
+              config={config}
+              capsule={capsule}
+              systemInfo={systemInfo}
+              mastermindStatus={dashboard?.mastermind ?? null}
+              adminToken={adminToken}
+              isAdmin={isAdmin}
+              userName={userName}
+              avatarUrl={avatarUrl}
+              isDark={isDark}
+              liteMode={liteMode}
+              autoRefresh={autoRefresh}
+              iconCacheBust={iconCacheBust}
+              onToggleTheme={toggleTheme}
+              onToggleLiteMode={toggleLiteMode}
+              onToggleAutoRefresh={toggleAutoRefresh}
+              onChangeUserName={(name) => {
+                setUserName(name);
+                localStorage.setItem('bumiayu_user_name', name);
+              }}
+              onChangeAvatarUrl={(url) => {
+                setAvatarUrl(url);
+                localStorage.setItem('bumiayu_avatar', url);
+              }}
+              onSaveConfig={handleSaveConfig}
+              onSyncServerApps={handleSyncServerApps}
+              onIconsRefreshed={() => setIconCacheBust(Date.now())}
+              onReloadAll={loadData}
+              onReplayGuide={() => setGuideOpen(true)}
+              onAdminLogin={handleAdminLogin}
+              onLockAdmin={handleLockAdmin}
+            />
+          ) : (
+            <div className="cel-card bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline rounded-card p-xl text-center space-y-md">
+              <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                {loadError ? `Gagal memuat konfigurasi: ${loadError}` : 'Memuat konfigurasi server...'}
+              </p>
+              {loadError && (
+                <button
+                  type="button"
+                  onClick={loadData}
+                  className="cel-card min-h-[44px] px-lg py-1.5 rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
+                >
+                  Coba Lagi
+                </button>
+              )}
+            </div>
+          )
+        )}
+
+        <ActiveAppsDock
+          sessions={officeSessions}
+          maxSessions={maxOfficeSessions}
+          visible={dockVisible}
+          onRestore={handleRestoreOfficeSession}
+          onClose={handleCloseOfficeSession}
+        />
+
+        <BottomNav
+          activeTab={activeTab}
+          updatesCount={catalog?.updates_count ?? 0}
+          onSelectTab={setActiveTab}
+        />
+
+        <OnboardingGuide
+          open={guideOpen}
+          onClose={() => setGuideOpen(false)}
+          onNavigateTab={setActiveTab}
+        />
+      </div>
+
+      <OfficeWorkspace
+        sessions={officeSessions}
+        focusedSlug={focusedOfficeSlug}
+        iconCacheBust={iconCacheBust}
+        onFocusSession={handleRestoreOfficeSession}
+        onMinimize={() => setFocusedOfficeSlug(null)}
+        onCloseSession={handleCloseOfficeSession}
+        onDismissHint={handleDismissOfficeHint}
+      />
+
+      {pendingEvictTile && oldestSession && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="evict-dialog-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-lg bg-black/60"
+        >
+          <div className="w-full max-w-md cel-card bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline rounded-card p-lg space-y-md">
+            <div className="flex items-start justify-between gap-sm">
+              <h3
+                id="evict-dialog-title"
+                className="font-title text-header-title text-light-on-surface dark:text-dark-on-surface"
+              >
+                Batas Kantor Aktif Penuh ({officeSessions.length}/{maxOfficeSessions})
+              </h3>
               <button
                 type="button"
-                onClick={loadData}
-                className="cel-card min-h-[40px] px-lg py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
+                onClick={() => setPendingEvictTile(null)}
+                aria-label="Tutup dialog batas aplikasi aktif"
+                className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
               >
-                Coba Lagi
+                <X className="w-5 h-5" aria-hidden="true" />
               </button>
-            )}
+            </div>
+            <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed">
+              Untuk menjaga memori browser tetap ringan, tutup aplikasi paling lama ({oldestSession.tile.name}) agar dapat membuka {pendingEvictTile.name} di Mode Kantor, atau buka langsung di Tab Baru.
+            </p>
+            <div className="flex flex-wrap justify-end gap-sm">
+              <button
+                type="button"
+                onClick={() => setPendingEvictTile(null)}
+                className="min-h-[44px] px-md rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface"
+              >
+                Batal
+              </button>
+              <a
+                href={resolveAppUrl(pendingEvictTile, activeReverseProxy).href}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => setPendingEvictTile(null)}
+                className="inline-flex items-center justify-center min-h-[44px] px-md rounded-sm bg-light-surface dark:bg-dark-surface border border-light-primary dark:border-dark-primary font-label text-label-sm text-light-primary dark:text-dark-primary"
+              >
+                Buka di Tab Baru
+              </a>
+              <button
+                type="button"
+                onClick={handleConfirmEvictAndOpen}
+                className="min-h-[44px] px-md rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
+              >
+                Tutup {oldestSession.tile.name} &amp; Buka
+              </button>
+            </div>
           </div>
-        )
+        </div>
       )}
-
-      <BottomNav activeTab={activeTab} onSelectTab={setActiveTab} />
-
-      <OnboardingGuide
-        open={guideOpen}
-        onClose={() => setGuideOpen(false)}
-        onNavigateTab={setActiveTab}
-      />
-    </div>
+    </>
   );
 }

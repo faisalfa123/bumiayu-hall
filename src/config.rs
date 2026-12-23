@@ -12,6 +12,10 @@ pub struct ReverseProxyConfig {
     pub base_domain: String,
     #[serde(default = "default_proxy_scheme")]
     pub scheme: String,
+    #[serde(default)]
+    pub config_path: String,
+    #[serde(default = "default_true")]
+    pub auto_reload: bool,
 }
 
 fn default_proxy_engine() -> String {
@@ -22,6 +26,10 @@ fn default_proxy_scheme() -> String {
     "https".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Default for ReverseProxyConfig {
     fn default() -> Self {
         Self {
@@ -29,6 +37,40 @@ impl Default for ReverseProxyConfig {
             engine: default_proxy_engine(),
             base_domain: String::new(),
             scheme: default_proxy_scheme(),
+            config_path: String::new(),
+            auto_reload: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct OfficeConfig {
+    #[serde(default = "default_open_mode")]
+    pub default_open_mode: String,
+    #[serde(default = "default_max_normal")]
+    pub max_active_normal: usize,
+    #[serde(default = "default_max_lite")]
+    pub max_active_lite: usize,
+}
+
+fn default_open_mode() -> String {
+    "office".to_string()
+}
+
+fn default_max_normal() -> usize {
+    3
+}
+
+fn default_max_lite() -> usize {
+    2
+}
+
+impl Default for OfficeConfig {
+    fn default() -> Self {
+        Self {
+            default_open_mode: default_open_mode(),
+            max_active_normal: default_max_normal(),
+            max_active_lite: default_max_lite(),
         }
     }
 }
@@ -47,11 +89,21 @@ pub struct AppConfig {
     pub enable_local_port_scan: bool,
     #[serde(default)]
     pub reverse_proxy: ReverseProxyConfig,
+    #[serde(default = "default_catalog_sync_url")]
+    pub catalog_sync_url: String,
+    #[serde(default)]
+    pub office: OfficeConfig,
+    #[serde(default)]
+    pub custom_catalog: Vec<crate::catalog::CatalogAppDef>,
     pub tiles: Vec<TileItem>,
 }
 
 fn default_mastermind_api() -> String {
     "https://127.0.0.1:8443".to_string()
+}
+
+fn default_catalog_sync_url() -> String {
+    crate::catalog::DEFAULT_CATALOG_SYNC_URL.to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +120,10 @@ pub struct TileItem {
     pub color: String,
     pub size: TileSize,
     pub category: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub managed_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -88,6 +144,9 @@ impl Default for AppConfig {
             mastermind_insecure_tls: false,
             enable_local_port_scan: false,
             reverse_proxy: ReverseProxyConfig::default(),
+            catalog_sync_url: default_catalog_sync_url(),
+            office: OfficeConfig::default(),
+            custom_catalog: Vec::new(),
             tiles: vec![],
         }
     }

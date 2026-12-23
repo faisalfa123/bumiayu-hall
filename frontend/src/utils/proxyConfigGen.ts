@@ -31,9 +31,12 @@ export function generateCaddyfile({
   tiles,
 }: ProxyConfigGenInput): string {
   const domain = baseDomain.trim().replace(/^\.+|\.+$/g, '') || 'home.bumiayu.lan';
-  const prefix = scheme === 'http' ? 'http://' : '';
+  const activeScheme = scheme === 'http' ? 'http' : 'https';
+  const prefix = activeScheme === 'http' ? 'http://' : '';
+  const hallOrigin = `${activeScheme}://hall.${domain}`;
+
   const blocks: string[] = [
-    `# Caddyfile untuk Bumiayu Hall & WebApps`,
+    `# Caddyfile untuk Bumiayu Hall v2 dan WebApps`,
     `# Simpan ke /etc/caddy/Caddyfile lalu jalankan: sudo systemctl reload caddy`,
     ``,
     `${prefix}hall.${domain} {`,
@@ -49,6 +52,10 @@ export function generateCaddyfile({
       `# ${t.name} (${t.category})`,
       `${prefix}${sub}.${domain} {`,
       `    reverse_proxy ${upstream}`,
+      `    header {`,
+      `        -X-Frame-Options`,
+      `        Content-Security-Policy "frame-ancestors 'self' ${hallOrigin}"`,
+      `    }`,
       `}`
     );
   }
@@ -63,13 +70,20 @@ export function generateNginxConfig({
   tiles,
 }: ProxyConfigGenInput): string {
   const domain = baseDomain.trim().replace(/^\.+|\.+$/g, '') || 'home.bumiayu.lan';
-  const listenLine = scheme === 'https' ? '    listen 443 ssl http2;' : '    listen 80;';
+  const activeScheme = scheme === 'http' ? 'http' : 'https';
+  const hallOrigin = `${activeScheme}://hall.${domain}`;
+  const listenLine = activeScheme === 'https' ? '    listen 443 ssl http2;' : '    listen 80;';
   const sslComment =
-    scheme === 'https'
+    activeScheme === 'https'
       ? `    # Sesuaikan path sertifikat TLS Anda:\n    # ssl_certificate /etc/ssl/certs/${domain}.crt;\n    # ssl_certificate_key /etc/ssl/private/${domain}.key;\n`
       : '';
 
-  const buildServerBlock = (serverName: string, upstream: string, label: string) =>
+  const buildServerBlock = (
+    serverName: string,
+    upstream: string,
+    label: string,
+    allowEmbed: boolean
+  ) =>
     [
       `# ${label}`,
       `server {`,
@@ -88,6 +102,10 @@ export function generateNginxConfig({
       `        proxy_set_header X-Forwarded-Proto $scheme;`,
       `        proxy_buffering off;`,
       `        proxy_read_timeout 86400s;`,
+      allowEmbed ? `        proxy_hide_header X-Frame-Options;` : '',
+      allowEmbed
+        ? `        add_header Content-Security-Policy "frame-ancestors 'self' ${hallOrigin}" always;`
+        : '',
       `    }`,
       `}`,
     ]
@@ -95,16 +113,19 @@ export function generateNginxConfig({
       .join('\n');
 
   const sections: string[] = [
-    `# Konfigurasi Nginx Reverse Proxy (termasuk WebSocket & audio/video streaming)`,
-    `# Simpan ke /etc/nginx/sites-available/bumiayu-hall lalu aktifkan & reload nginx`,
+    `# Konfigurasi Nginx Reverse Proxy Bumiayu Hall v2 (WebSocket, streaming, dan embed Kantor)`,
+    `# Simpan ke /etc/nginx/sites-available/bumiayu-hall lalu aktifkan dan reload nginx`,
     ``,
-    buildServerBlock(`hall.${domain}`, `http://127.0.0.1:${hallPort}`, 'Bumiayu Hall'),
+    buildServerBlock(`hall.${domain}`, `http://127.0.0.1:${hallPort}`, 'Bumiayu Hall', false),
   ];
 
   for (const t of tiles) {
     const sub = sanitizeSubdomainSlug(t.slug);
     const upstream = cleanUpstream(t.target_url);
-    sections.push('', buildServerBlock(`${sub}.${domain}`, upstream, `${t.name} (${t.category})`));
+    sections.push(
+      '',
+      buildServerBlock(`${sub}.${domain}`, upstream, `${t.name} (${t.category})`, true)
+    );
   }
 
   return sections.join('\n');

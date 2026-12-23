@@ -23,6 +23,8 @@ export default {
         'light-on-surface-variant': '#3F4945',
         'light-outline': '#6F7975',
         'light-outline-variant': '#BEC9C4',
+        'light-danger': '#B3261E',
+        'light-on-danger': '#FFFFFF',
         'dark-primary': '#88D5C0',
         'dark-on-primary': '#00382D',
         'dark-secondary': '#88D0F4',
@@ -37,6 +39,8 @@ export default {
         'dark-on-surface-variant': '#BEC9C4',
         'dark-outline': '#88938F',
         'dark-outline-variant': '#3F4945',
+        'dark-danger': '#FFB4AB',
+        'dark-on-danger': '#690005',
       },
       borderRadius: {
         sm: '8px',

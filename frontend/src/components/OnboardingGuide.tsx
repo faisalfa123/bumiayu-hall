@@ -13,37 +13,44 @@ const STEPS: GuideStep[] = [
   {
     tab: 'home',
     targetId: 'topbar-area',
-    title: '1. Header Maskot & Mode Siang/Malam',
+    title: '1. Header Profil & Mode Siang/Malam',
     description:
-      'Bagian ini menampilkan maskot server, IP aktif (Tailscale atau LAN), tombol ganti Mode Siang/Malam, dan pintasan menuju Pengaturan.',
+      'Menampilkan maskot server, IP aktif (Tailscale atau LAN), tombol Mode Siang/Malam, dan pintasan menuju Pengaturan.',
   },
   {
     tab: 'home',
     targetId: 'capsule-bar-area',
-    title: '2. Kartu Status & Telemetri Server',
+    title: '2. Ringkasan Telemetri & Mode Rute',
     description:
-      'Pantau mode koneksi (Direct Port atau Subdomain), status layanan, beban CPU, suhu, serta pemakaian RAM secara sekilas.',
+      'Pantau mode koneksi (Direct Port atau Subdomain), status layanan, beban CPU, suhu, serta pemakaian RAM server.',
   },
   {
     tab: 'home',
     targetId: 'app-grid-area',
-    title: '3. Launcher Aplikasi Native',
+    title: '3. Mode Kantor Keep-Alive & Mini-Dock',
     description:
-      'Ketuk kartu aplikasi untuk membukanya di tab baru lewat Direct Port atau Subdomain tanpa konflik WebSocket maupun Service Worker.',
+      'Ketuk aplikasi untuk membukanya di wadah Kantor agar tetap berjalan di latar belakang saat di-minimize ke Mini-Dock. Tombol ikon kanan atas/bawah membuka aplikasi di tab baru.',
+  },
+  {
+    tab: 'catalog',
+    targetId: 'catalog-content-area',
+    title: '4. Katalog Aplikasi & Pembaruan',
+    description:
+      'Pasang, perbarui, mulai/hentikan, atau copot Senandung, Bugar, DompetMungil, maupun aplikasi custom. Di sini juga tersedia cek pembaruan Bumiayu Hall.',
   },
   {
     tab: 'perf',
     targetId: 'perf-content-area',
-    title: '4. Tab Performa & Grafik Histori',
+    title: '5. Performa & Alur Rute Jaringan',
     description:
-      'Lihat riwayat beban CPU (15 menit, 1 jam, 24 jam), kapasitas penyimpanan, uptime, load average, dan proses terberat server.',
+      'Lihat riwayat beban CPU (15 menit, 1 jam, 24 jam), kapasitas penyimpanan, proses teratas, dan ringkasan alur rute jaringan tiap aplikasi.',
   },
   {
     tab: 'settings',
     targetId: 'settings-admin-area',
-    title: '5. Kelola Webapp, Generator Proxy & Admin',
+    title: '6. Proxy, Mode Kantor & Akses Admin',
     description:
-      'Tambah webapp dan salin konfigurasi Caddy/Nginx di Pengaturan, lalu buka kunci Admin di bawah jika ingin mengatur Mastermind v2 atau YAML.',
+      'Atur default Mode Kantor dan konfigurasi Caddy/Nginx (dengan header embed Kantor), lalu buka kunci Admin untuk aksi sistem dan editor YAML.',
   },
 ];
 

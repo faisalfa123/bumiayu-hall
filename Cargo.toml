@@ -1,8 +1,8 @@
 [package]
 name = "bumiayu-hall"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
-description = "Lightweight Windows Mobile-style web app launcher with seamless same-origin reverse proxy for ARM64 & cross-platform"
+description = "Lightweight control plane, standalone app manager, and keep-alive workspace launcher for ARM64 & cross-platform"
 
 [dependencies]
 axum = "0.7"
@@ -21,3 +21,4 @@ argon2 = "0.5"
 rand = "0.8"
 sysinfo = "0.32"
 futures-util = "0.3.34"
+sha2 = "0.11"
