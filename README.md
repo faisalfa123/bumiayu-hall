@@ -85,3 +85,51 @@ cargo build --release
 - **Tampilan & Mode Ringan:** Buka tab **Pengaturan → Preferensi Tampilan** untuk beralih antara Mode Gelap/Terang, Mode Ringan (~2 GB RAM), profil, atau mengulang tutorial.
 - **Menambah Aplikasi & Subdomain Proxy:** Buka **Pengaturan → Kelola Webapps** untuk menambah/menyinkronkan aplikasi, lalu gunakan **Reverse Proxy & Subdomain** untuk menyalin konfigurasi `Caddyfile` atau `nginx.conf`.
 - **Panel Administrator:** Buka kunci di bagian **Akses Administrator** (sandi default awal: `admin123`) untuk mengatur Mastermind v2, editor `config.yaml`, dan keamanan sandi.
+
+---
+
+## Aliran Kerja Aplikasi (v1.0.00)
+
+1. **Instalasi & Startup:** Jalankan `deploy/install.sh` untuk memasang binary ke `/usr/local/bin/bumiayu-hall` dan mengaktifkan `bumiayu-hall.service`. Server otomatis membuat `config.yaml` serta `secrets.json` dan mencari port kosong mulai dari `1001`.
+2. **Deteksi Layanan & Telemetri:** Bumiayu Hall membaca aplikasi dari `config.yaml`, melakukan sinkronisasi opsional dengan **Mastermind v2** (bila `bridge token` diatur), mengekstrak logo asli dari tiap aplikasi (`GET /api/apps/:slug/icon`), serta merekam telemetri server (`CPU`, suhu, `RAM`, disk, load average) ke histori ring buffer `15m / 1j / 24j`.
+3. **Peluncuran Aplikasi Terisolasi:** Saat kartu aplikasi diketuk, browser membuka tab baru dengan origin tersendiri agar WebSocket, audio streaming, dan Service Worker tidak bentrok. Jika mode **Subdomain Reverse Proxy** (Caddy/Nginx) aktif, pengguna diarahkan ke `<slug>.<domain>`; jika tidak, otomatis memakai fallback **Direct Port** (`http://<host-aktif>:<port>`).
+4. **Administrasi & Keamanan:** Akses editor `config.yaml`, pengaturan Mastermind v2, serta perubahan sandi dikunci oleh autentikasi **Argon2** (`X-Admin-Token`) lengkap dengan fitur pemulihan 3 pertanyaan verifikasi.
+
+## Flowchart Sistem v1.0.00
+
+```mermaid
+flowchart TD
+    User["Pengguna di Browser (HP / PC)"]
+    Hall["Bumiayu Hall v1 (Port 1001)"]
+    Monitor["SystemMonitor (CPU, RAM, Disk, Histori 15m/1j/24j)"]
+    Mastermind["Mastermind v2 (Opsional: manifest & ON/OFF service)"]
+    Proxy["Caddy / Nginx Subdomain Proxy (opsional)"]
+    Direct["Fallback Direct Port (IP LAN / Tailscale)"]
+    Apps["WebApps Terisolasi di Tab Baru (Senandung, Bugar, dll.)"]
+
+    User --> Hall
+    Hall --> Monitor
+    Hall -.->|"Bridge Token"| Mastermind
+    Hall -->|"Jika mode Subdomain aktif"| Proxy
+    Hall -->|"Jika belum pakai proxy"| Direct
+    Proxy --> Apps
+    Direct --> Apps
+```
+
+## Cara Uninstall (v1.0.00)
+
+Perintah berikut menghentikan dan menghapus service serta binary **Bumiayu Hall v1**:
+```bash
+sudo systemctl stop bumiayu-hall.service 2>/dev/null || true
+sudo systemctl disable bumiayu-hall.service 2>/dev/null || true
+sudo rm -f /etc/systemd/system/bumiayu-hall.service
+sudo systemctl daemon-reload
+sudo rm -f /usr/local/bin/bumiayu-hall
+```
+
+Opsional, jika ingin ikut menghapus konfigurasi (`config.yaml`), sandi Admin (`secrets.json`), dan cache ikon:
+```bash
+sudo rm -rf /etc/bumiayu-hall
+```
+
+Catatan: menghapus Bumiayu Hall v1 tidak menghapus aplikasi lain yang berjalan di port terpisah maupun data aplikasi tersebut.

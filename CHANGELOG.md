@@ -11,6 +11,7 @@
   - **Keamanan Admin Argon2** (`secrets.json`), autentikasi header `X-Admin-Token` untuk editor YAML dan pengaturan Mastermind v2, serta reset sandi melalui 3 pertanyaan verifikasi.
   - **Integrasi Mastermind v2** (sinkronisasi manifest, bridge token, SSE status, dan kontrol ON/OFF service).
 - **Aturan Dokumentasi Proyek (`AGENTS.md` dan `GEMINI.md`)**: Menambahkan aturan wajib di root repositori agar setiap perubahan memperbarui `CHANGELOG.md`, menyesuaikan `README.md` (serta dokumen arsitektur terkait bila ada), dan mematuhi skema versi `A.B.CC`.
+- **Dokumentasi `README.md` v1**: Menambahkan aliran kerja aplikasi v1.0.00, flowchart Mermaid sistem, dan panduan uninstall dari `systemd`.
 
 ## [0.11.00] - 2026-12-18
 ### Changed & Added
