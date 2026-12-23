@@ -24,6 +24,7 @@
   - Mengganti tab `3D · Soon` dengan tab **Katalog**, memindahkan ringkasan **Alur Rute & Topologi Jaringan** ke tab **Performa**, serta menghapus `Topology3DTab.tsx`.
   - Menerapkan aturan `DESIGN.md` dan `antislop` Mode 1: menghapus pola titik `.ghibli-bg`, menghapus sparkle dekoratif di header, menghentikan seluruh animasi loop > 5 detik, menyesuaikan kontras status mode siang agar lolos WCAG AA (`>= 4.5:1` teks / `>= 3:1` UI), memperbaiki semantik `AppTileCard` (tanpa `<button>` di dalam `<a>`), serta menaikkan tap target mobile minimal 44px.
 - **Installer CLI/TUI v2 (`deploy/install.sh`)**: Menambahkan menu pilihan aplikasi katalog (`whiptail` atau prompt bernomor dengan opsi `--skip-apps`/`--non-interactive`), cadangan `.bak`, verifikasi SHA-256 opsional, dan health-check otomatis.
+- **Dokumentasi `README.md`**: Menambahkan ringkasan aliran kerja aplikasi, flowchart Mermaid (instalasi, auto-rollback, proxy, Mode Kantor Keep-Alive, Mini-Dock), serta panduan uninstall aman untuk aplikasi katalog maupun Bumiayu Hall.
 - **Kompatibilitas**: Skema `config.yaml` v1 tetap kompatibel penuh karena seluruh field baru (`office`, `catalog_sync_url`, `custom_catalog`, `reverse_proxy.config_path`, `reverse_proxy.auto_reload`, `tiles[].open_mode`, `tiles[].managed_by`) memakai `#[serde(default)]`.
 
 ## [1.0.00] - 2026-12-23
