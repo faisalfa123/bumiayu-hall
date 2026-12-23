@@ -1,6 +1,6 @@
 [package]
 name = "bumiayu-hall"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 description = "Lightweight Windows Mobile-style web app launcher with seamless same-origin reverse proxy for ARM64 & cross-platform"
 

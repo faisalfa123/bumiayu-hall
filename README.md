@@ -33,7 +33,15 @@ Bumiayu Hall menggunakan skema versi **`A.B.CC`** (tercatat di file [`VERSION`](
 - **`B` (Beta / Unstable Release):** Dirilis saat ada penambahan banyak fitur baru dibandingkan perbaikan bug.
 - **`CC` (Canary / Nightly Release):** Dirilis langsung setiap kali ada perbaikan bug (*bugfix*) cepat.
 
-Contoh: `0.11.00` (Pembaruan fitur dan UI besar), `0.11.01` (Canary bugfix), `1.0.00` (Stable pertama).
+Contoh: `0.11.00` (Pembaruan fitur dan UI besar), `0.11.01` (Canary bugfix), `1.0.00` (Rilis stabil v1 saat ini, diarsipkan di branch `v1-stable`).
+
+---
+
+## 📜 Aturan Kontribusi & Dokumentasi Proyek
+Repositori ini menetapkan aturan kerja di [AGENTS.md](AGENTS.md) dan [GEMINI.md](GEMINI.md):
+- Setiap perubahan fitur, perbaikan bug, atau perubahan konfigurasi wajib mencatat detail pada [CHANGELOG.md](CHANGELOG.md).
+- Setiap perubahan fitur utama, alur instalasi, API, atau arsitektur wajib memperbarui [README.md](README.md) (dan dokumen arsitektur terkait bila ada).
+- Nomor versi mengikuti skema `A.B.CC` pada [VERSION](VERSION) dan disinkronkan dengan `Cargo.toml`.
 
 ---
 

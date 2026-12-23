@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.00] - 2026-12-23
+### Added & Released (Stable Milestone)
+- **Rilis Stabil Pertama (`v1.0.00`)**: Mengonsolidasikan seluruh fitur seri `v0.1.00` hingga `v0.11.00` menjadi rilis stabil arsip di branch `v1-stable` dan tag `v1.0.00` sebelum pengembangan arsitektur v2.
+- **Ringkasan Fitur v1 Stable**:
+  - Antarmuka **Botanical Anime Dual-Mode** (Siang dan Malam) serta **Mode Ringan** untuk SBC berdaya rendah (Odroid C2 / STB HG680P).
+  - Arsitektur **Subdomain Reverse Proxy** (generator `Caddyfile` dan `nginx.conf` dengan preset `sslip.io`) ditambah fallback otomatis **Direct Port** (`http://<host-aktif>:<port>`).
+  - **Telemetri Server Nyata** (`SystemMonitor` stateful) dengan grafik histori `15m`, `1j`, dan `24j`, suhu termal, penyimpanan, load average, serta proses teratas.
+  - **Auto-Extractor Logo Aplikasi** (`GET /api/apps/:slug/icon`) dengan validasi magic bytes, cache lokal, dan proteksi anti-SSRF same-origin.
+  - **Keamanan Admin Argon2** (`secrets.json`), autentikasi header `X-Admin-Token` untuk editor YAML dan pengaturan Mastermind v2, serta reset sandi melalui 3 pertanyaan verifikasi.
+  - **Integrasi Mastermind v2** (sinkronisasi manifest, bridge token, SSE status, dan kontrol ON/OFF service).
+- **Aturan Dokumentasi Proyek (`AGENTS.md` dan `GEMINI.md`)**: Menambahkan aturan wajib di root repositori agar setiap perubahan memperbarui `CHANGELOG.md`, menyesuaikan `README.md` (serta dokumen arsitektur terkait bila ada), dan mematuhi skema versi `A.B.CC`.
+
 ## [0.11.00] - 2026-12-18
 ### Changed & Added
 - **Arsitektur Subdomain Reverse Proxy + Fallback Direct Port**: Menghapus internal path-proxy `/p/<slug>/` yang sebelumnya memicu konflik origin, WebSocket, dan Service Worker pada aplikasi seperti Senandung Room Play. Bumiayu Hall kini fokus menjadi launcher, monitor, dan generator config **Caddyfile / nginx.conf** dengan fallback otomatis **Direct Port** (`http://<host-aktif>:<port>`).
