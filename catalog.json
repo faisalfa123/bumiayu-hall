@@ -1,0 +1,81 @@
+{
+  "schema_version": 2,
+  "updated_at": "2026-12-23",
+  "apps": [
+    {
+      "slug": "senandung",
+      "name": "Senandung",
+      "repo": "faisalfa123/Senandung",
+      "description": "Pemutar musik self-hosted ringan (PWA) dengan dukungan Room Play dan sinkronisasi audio multi-perangkat.",
+      "category": "Hiburan",
+      "default_port": 8989,
+      "color": "#076453",
+      "checksum_asset": "checksums.txt",
+      "assets": {
+        "linux_arm64": ["senandung-linux-arm64", "senandung-linux-aarch64"],
+        "linux_amd64": ["senandung-linux-x86_64", "senandung-linux-amd64"]
+      },
+      "args": [
+        "--host", "0.0.0.0",
+        "--port", "{PORT}",
+        "--data-dir", "{DATA_DIR}",
+        "--music-dir", "{MEDIA_DIR}"
+      ],
+      "env": {
+        "PORT": "{PORT}",
+        "DATA_DIR": "{DATA_DIR}",
+        "SENANDUNG_MUSIC_DIR": "{MEDIA_DIR}"
+      },
+      "legacy_units": ["bumiayu-senandung.service", "senandung.service"],
+      "optional_deps": ["yt-dlp", "ffmpeg"],
+      "embeddable": true
+    },
+    {
+      "slug": "bugar",
+      "name": "Bugar",
+      "repo": "faisalfa123/bugar",
+      "description": "Pelacak kebugaran, nutrisi, dan catatan latihan lokal (Rust Axum + SQLite) dengan cadangan otomatis ke HDD.",
+      "category": "Kesehatan",
+      "default_port": 8080,
+      "color": "#056687",
+      "checksum_asset": "checksums.txt",
+      "assets": {
+        "linux_arm64": ["bugar-linux-arm64"],
+        "linux_amd64": []
+      },
+      "args": [
+        "--port", "{PORT}",
+        "--db", "{DATA_DIR}/bugar.db",
+        "--hdd-dir", "{HDD_DIR}"
+      ],
+      "env": {
+        "PORT": "{PORT}"
+      },
+      "legacy_units": ["bumiayu-bugar.service", "bugar.service"],
+      "optional_deps": [],
+      "embeddable": true
+    },
+    {
+      "slug": "dompetmungil",
+      "name": "DompetMungil",
+      "repo": "faisalfa123/DompetMungil",
+      "description": "Catatan keuangan keluarga ringan (PWA) untuk memantau pemasukan, pengeluaran, dan rekap harian.",
+      "category": "Keuangan",
+      "default_port": 1100,
+      "color": "#874800",
+      "checksum_asset": "checksums.txt",
+      "assets": {
+        "linux_arm64": ["dompetmungil-linux-arm64", "dompetmungil-linux-aarch64"],
+        "linux_amd64": ["keuangan-server-linux-x86_64", "dompetmungil-linux-amd64"]
+      },
+      "args": [],
+      "env": {
+        "PORT": "{PORT}",
+        "DATA_DIR": "{DATA_DIR}"
+      },
+      "legacy_units": ["bumiayu-dompetmungil.service", "dompetmungil.service"],
+      "optional_deps": [],
+      "embeddable": true
+    }
+  ]
+}

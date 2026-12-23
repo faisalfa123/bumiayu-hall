@@ -159,6 +159,8 @@ export function SettingsTab({
   );
   const [rpDomain, setRpDomain] = useState(initialRp.base_domain || '');
   const [copiedProxy, setCopiedProxy] = useState(false);
+  const [applyingProxy, setApplyingProxy] = useState(false);
+  const [proxyApplyResult, setProxyApplyResult] = useState<string>('');
 
   // System actions
   const [cacheDone, setCacheDone] = useState(false);
@@ -399,6 +401,47 @@ export function SettingsTab({
     }
   };
 
+  const handleApplyProxy = async () => {
+    if (!adminToken) {
+      flash('Buka kunci Admin terlebih dahulu untuk menerapkan konfigurasi proxy.');
+      return;
+    }
+    setApplyingProxy(true);
+    setProxyApplyResult('');
+    try {
+      const res = await fetch('/api/v2/proxy/apply', {
+        method: 'POST',
+        headers: { 'X-Admin-Token': adminToken },
+      });
+      const data = await res.json().catch(() => ({}));
+      setProxyApplyResult(data.message || (res.ok ? 'Selesai.' : `Gagal HTTP ${res.status}`));
+    } catch {
+      setProxyApplyResult('Gagal menghubungi endpoint /api/v2/proxy/apply.');
+    } finally {
+      setApplyingProxy(false);
+    }
+  };
+
+  const officeDefaultMode = config.office?.default_open_mode === 'new_tab' ? 'new_tab' : 'office';
+  const handleToggleOfficeMode = async () => {
+    const nextMode = officeDefaultMode === 'office' ? 'new_tab' : 'office';
+    const ok = await onSaveConfig({
+      ...config,
+      office: {
+        default_open_mode: nextMode,
+        max_active_normal: config.office?.max_active_normal ?? 3,
+        max_active_lite: config.office?.max_active_lite ?? 2,
+      },
+    });
+    flash(
+      ok
+        ? nextMode === 'office'
+          ? 'Mode buka default diubah ke Mode Kantor Keep-Alive.'
+          : 'Mode buka default diubah ke Tab Baru.'
+        : 'Gagal menyimpan preferensi Mode Kantor.'
+    );
+  };
+
   const handleClearCache = async () => {
     try {
       if ('caches' in window) {
@@ -506,7 +549,7 @@ export function SettingsTab({
             role="status"
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant shrink-0"
           >
-            <span className="w-2 h-2 rounded-full bg-status-live animate-live-breathe" aria-hidden="true" />
+            <span className="w-2 h-2 rounded-full bg-light-primary dark:bg-status-live" aria-hidden="true" />
             <span className="font-label text-label-sm text-light-primary dark:text-dark-primary">
               Live
             </span>
@@ -514,8 +557,8 @@ export function SettingsTab({
         </div>
 
         <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-          Setiap webapp dibuka langsung di tab baru dengan origin terisolasi (Direct Port atau
-          Subdomain), menjaga WebSocket dan Service Worker berjalan penuh.
+          Aplikasi dibuka di wadah Kantor Keep-Alive (tetap berjalan saat di-minimize ke Mini-Dock)
+          dengan tombol cadangan Tab Baru pada setiap kartu dan bar ruang kerja.
         </p>
 
         <div className="flex items-center gap-sm">
@@ -523,7 +566,7 @@ export function SettingsTab({
             type="button"
             onClick={handlePingTest}
             disabled={pinging}
-            className="cel-card inline-flex items-center justify-center gap-xs min-h-[42px] px-lg py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary active:translate-y-[2px] transition-[transform,colors] duration-press ease-press disabled:opacity-60"
+            className="cel-card inline-flex items-center justify-center gap-xs min-h-[44px] px-lg py-1.5 rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm disabled:opacity-60"
           >
             <Activity className="w-4 h-4" aria-hidden="true" />
             <span>{pinging ? 'Menguji...' : 'Uji Koneksi'}</span>
@@ -535,12 +578,19 @@ export function SettingsTab({
       </section>
 
       {/* 2. Display Preferences & Profile */}
-      <section aria-label="Preferensi tampilan" className="flex flex-col gap-md">
+      <section aria-label="Preferensi tampilan dan Kantor" className="flex flex-col gap-md">
         <h2 className="font-label text-section-label uppercase text-light-on-surface-variant dark:text-dark-on-surface-variant">
-          Preferensi Tampilan
+          Preferensi Tampilan &amp; Kantor
         </h2>
 
         <div className="bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant rounded-card divide-y divide-light-outline-variant dark:divide-dark-outline-variant overflow-hidden">
+          <ToggleSwitch
+            id="switch-office-default"
+            checked={officeDefaultMode === 'office'}
+            label="Mode Kantor Keep-Alive (Default)"
+            description={`Buka aplikasi di wadah iframe Hall. Batas aktif: ${config.office?.max_active_normal ?? 3} normal / ${config.office?.max_active_lite ?? 2} Mode Ringan.`}
+            onToggle={handleToggleOfficeMode}
+          />
           <ToggleSwitch
             id="switch-dark-mode"
             checked={isDark}
@@ -552,7 +602,7 @@ export function SettingsTab({
             id="switch-lite-mode"
             checked={liteMode}
             label="Mode Ringan (~2 GB RAM)"
-            description="Hentikan animasi dekoratif untuk efisiensi maksimal"
+            description="Matikan transisi masuk dan batasi wadah Kantor maksimal 2 aplikasi aktif"
             onToggle={onToggleLiteMode}
           />
           <ToggleSwitch
@@ -865,7 +915,7 @@ export function SettingsTab({
                     setRpDomain(buildSslipDomain(ipDisplay));
                     setRpScheme('http');
                   }}
-                  className="cel-card inline-flex items-center justify-center min-h-[38px] px-md py-1.5 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface active:translate-y-[1px]"
+                  className="cel-card inline-flex items-center justify-center min-h-[44px] px-md py-1.5 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface"
                 >
                   Pakai sslip.io ({ipDisplay})
                 </button>
@@ -874,12 +924,33 @@ export function SettingsTab({
               <button
                 type="button"
                 onClick={handleSaveReverseProxy}
-                className="cel-card inline-flex items-center justify-center gap-xs min-h-[38px] px-lg py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm active:translate-y-[1px]"
+                className="cel-card inline-flex items-center justify-center gap-xs min-h-[44px] px-lg py-1.5 rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
               >
-                <Save className="w-3.5 h-3.5" aria-hidden="true" />
+                <Save className="w-4 h-4" aria-hidden="true" />
                 <span>Simpan Pengaturan Proxy</span>
               </button>
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={handleApplyProxy}
+                  disabled={applyingProxy}
+                  className="cel-card inline-flex items-center justify-center gap-xs min-h-[44px] px-lg py-1.5 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-primary dark:border-dark-primary font-label text-label-sm text-light-primary dark:text-dark-primary disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-4 h-4 ${applyingProxy ? 'animate-spin-once' : ''}`} aria-hidden="true" />
+                  <span>{applyingProxy ? 'Menerapkan...' : 'Terapkan & Reload Proxy'}</span>
+                </button>
+              )}
             </div>
+
+            {proxyApplyResult && (
+              <p
+                role="status"
+                className="p-sm rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-body text-card-subtitle text-light-on-surface dark:text-dark-on-surface"
+              >
+                {proxyApplyResult}
+              </p>
+            )}
 
             <div className="space-y-xs">
               <div className="flex items-center justify-between gap-sm">
@@ -889,16 +960,16 @@ export function SettingsTab({
                 <button
                   type="button"
                   onClick={handleCopyProxyConfig}
-                  className="inline-flex items-center gap-1 px-md py-1 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-primary dark:text-dark-primary"
+                  className="inline-flex items-center gap-1 min-h-[44px] px-md py-1 rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-primary dark:text-dark-primary"
                 >
                   {copiedProxy ? (
                     <>
-                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Tersalin!</span>
+                      <Check className="w-4 h-4" aria-hidden="true" />
+                      <span>Tersalin</span>
                     </>
                   ) : (
                     <>
-                      <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                      <Copy className="w-4 h-4" aria-hidden="true" />
                       <span>Salin Config</span>
                     </>
                   )}
@@ -911,21 +982,21 @@ export function SettingsTab({
 
             <div className="p-md rounded-input bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-xs">
               <div className="flex items-center gap-xs font-label text-label-sm text-light-primary dark:text-dark-primary">
-                <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Langkah Cepat Setup Subdomain</span>
+                <BookOpen className="w-4 h-4" aria-hidden="true" />
+                <span>Langkah Cepat Setup Subdomain &amp; Embed Kantor</span>
               </div>
               <ol className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant space-y-1 list-decimal list-inside">
                 <li>
                   Install {rpEngine === 'caddy' ? 'Caddy' : 'Nginx'} di server Anda, lalu tempel
-                  config di atas.
+                  config di atas (atau klik Terapkan &amp; Reload Proxy saat Admin aktif).
                 </li>
                 <li>
                   Arahkan wildcard DNS (mis. <code className="font-mono">*.{rpDomain || 'domain.anda'}</code> atau{' '}
                   <code className="font-mono">sslip.io</code>) ke IP server ({ipDisplay}).
                 </li>
                 <li>
-                  Aktifkan saklar <strong>Mode Subdomain</strong> di atas lalu simpan. WebSocket &amp;
-                  Room Play Senandung otomatis terisolasi penuh.
+                  Config sudah menyertakan header <code className="font-mono">frame-ancestors</code> agar
+                  Senandung, Bugar, dan DompetMungil dapat dibuka di dalam Mode Kantor Keep-Alive.
                 </li>
               </ol>
             </div>
@@ -1156,21 +1227,26 @@ export function SettingsTab({
           <div className="space-y-lg">
             {/* Mastermind v2 Bridge */}
             <div className="p-md rounded-input bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-sm">
-              <div className="flex items-center justify-between gap-sm">
-                <h3 className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface">
-                  Koneksi Mastermind v2
-                </h3>
-                <span className="font-label text-label-sm text-light-primary dark:text-dark-primary">
-                  {mastermindStatus?.status === 'connected'
-                    ? 'Terhubung'
-                    : mastermindStatus?.status === 'token_missing'
-                    ? 'Token belum diatur'
-                    : mastermindStatus?.status === 'token_invalid'
-                    ? 'Token ditolak'
-                    : mastermindStatus?.status === 'unreachable'
-                    ? 'Tidak terjangkau'
-                    : 'Memeriksa...'}
-                </span>
+              <div className="space-y-xs">
+                <div className="flex items-center justify-between gap-sm">
+                  <h3 className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface">
+                    Mastermind v2 (Opsional / Legacy)
+                  </h3>
+                  <span className="font-label text-label-sm text-light-primary dark:text-dark-primary">
+                    {mastermindStatus?.status === 'connected'
+                      ? 'Terhubung'
+                      : mastermindStatus?.status === 'token_missing'
+                      ? 'Token belum diatur'
+                      : mastermindStatus?.status === 'token_invalid'
+                      ? 'Token ditolak'
+                      : mastermindStatus?.status === 'unreachable'
+                      ? 'Tidak terjangkau'
+                      : 'Memeriksa...'}
+                  </span>
+                </div>
+                <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Bumiayu Hall v2 mengelola aplikasi secara mandiri lewat systemd. Pengaturan ini hanya dipakai bila Anda masih menghubungkan node Mastermind lama.
+                </p>
               </div>
               {mastermindStatus?.last_error && (
                 <p className="font-body text-card-subtitle text-light-tertiary dark:text-dark-tertiary">

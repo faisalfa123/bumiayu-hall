@@ -74,11 +74,41 @@ pub struct AppState {
     pub secrets: Arc<RwLock<SecretsConfig>>,
     pub cache: Arc<RwLock<CachedTelemetry>>,
     pub icon_store: Arc<crate::icons::IconStore>,
+    pub manager_env: crate::manager::ManagerEnvironment,
+    pub catalog_cache: Arc<RwLock<crate::catalog::CatalogCache>>,
+    pub job_tx: tokio::sync::broadcast::Sender<crate::manager::JobEvent>,
+    pub recent_jobs: Arc<RwLock<VecDeque<crate::manager::JobEvent>>>,
     pub config_path: String,
     pub secrets_path: String,
     pub active_port: u16,
     pub version: String,
     pub http_client: Client,
+}
+
+impl AppState {
+    pub async fn emit_job_event(&self, event: crate::manager::JobEvent) {
+        {
+            let mut jobs = self.recent_jobs.write().await;
+            if jobs.len() >= 80 {
+                jobs.pop_front();
+            }
+            jobs.push_back(event.clone());
+        }
+        let _ = self.job_tx.send(event);
+    }
+
+    pub async fn current_catalog(&self) -> Vec<crate::catalog::CatalogAppDef> {
+        let embedded = crate::catalog::load_embedded_catalog();
+        let remote = {
+            let cc = self.catalog_cache.read().await;
+            cc.remote_manifest.clone()
+        };
+        let custom = {
+            let cfg = self.config.read().await;
+            cfg.custom_catalog.clone()
+        };
+        crate::catalog::merge_catalogs(&embedded, remote.as_ref(), &custom)
+    }
 }
 
 #[cfg(test)]
