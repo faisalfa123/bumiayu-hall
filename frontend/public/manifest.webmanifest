@@ -3,8 +3,8 @@
   "short_name": "Bumiayu",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#0a0a0c",
-  "theme_color": "#0078D7",
+  "background_color": "#F4FBF4",
+  "theme_color": "#076453",
   "orientation": "portrait-primary",
   "icons": [
     {
@@ -30,6 +30,32 @@
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Senandung",
+      "short_name": "Senandung",
+      "description": "Buka Senandung di Mode Kantor",
+      "url": "/?open=senandung"
+    },
+    {
+      "name": "Bugar",
+      "short_name": "Bugar",
+      "description": "Buka Bugar di Mode Kantor",
+      "url": "/?open=bugar"
+    },
+    {
+      "name": "DompetMungil",
+      "short_name": "Dompet",
+      "description": "Buka DompetMungil di Mode Kantor",
+      "url": "/?open=dompetmungil"
+    },
+    {
+      "name": "Katalog Aplikasi",
+      "short_name": "Katalog",
+      "description": "Kelola dan perbarui aplikasi katalog",
+      "url": "/?tab=catalog"
     }
   ]
 }

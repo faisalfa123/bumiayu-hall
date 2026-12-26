@@ -11,6 +11,7 @@ interface TopHeaderProps {
   isAdmin: boolean;
   isDark: boolean;
   isOnline: boolean;
+  alertCount?: number;
   activeTab: BottomTab;
   onToggleTheme: () => void;
   onOpenSettings: () => void;
@@ -25,6 +26,7 @@ export function TopHeader({
   isAdmin,
   isDark,
   isOnline,
+  alertCount = 0,
   activeTab,
   onToggleTheme,
   onOpenSettings,
@@ -43,16 +45,29 @@ export function TopHeader({
             height={44}
             className="w-11 h-11 rounded-icon object-cover border-2 border-light-primary dark:border-dark-primary bg-light-surface-container dark:bg-dark-surface-container"
           />
-          <span
-            className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-light-surface dark:border-dark-surface ${
-              isOnline
-                ? 'bg-light-primary dark:bg-status-live'
-                : 'bg-light-tertiary dark:bg-status-warn'
-            }`}
-            aria-hidden="true"
-          />
+          {alertCount > 0 ? (
+            <span
+              className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center rounded-pill bg-light-tertiary text-light-on-tertiary dark:bg-dark-tertiary dark:text-dark-on-tertiary border border-light-surface dark:border-dark-surface font-mono text-[10px] leading-none font-semibold"
+              aria-label={`${alertCount} peringatan sistem`}
+            >
+              {alertCount}
+            </span>
+          ) : (
+            <span
+              className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-light-surface dark:border-dark-surface ${
+                isOnline
+                  ? 'bg-light-primary dark:bg-status-live'
+                  : 'bg-light-tertiary dark:bg-status-warn'
+              }`}
+              aria-hidden="true"
+            />
+          )}
           <span className="sr-only">
-            {isOnline ? 'Server aktif' : 'Koneksi ke server terganggu'}
+            {alertCount > 0
+              ? `${alertCount} peringatan aktif`
+              : isOnline
+              ? 'Server aktif'
+              : 'Koneksi ke server terganggu'}
           </span>
         </div>
 

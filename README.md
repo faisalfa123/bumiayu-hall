@@ -18,22 +18,26 @@ Untuk detail diagram sistem, flowchart instalasi/rollback, struktur direktori, d
    - Cadangan binary lama (`.bak`), health-check HTTP/TCP hingga 15 detik, dan rollback otomatis jika versi baru gagal menyala.
    - Uninstall secara default hanya menghapus service, binary, dan tile launcher; data `/var/lib/<slug>` dan `/mnt/hdd1/<slug>` tetap aman kecuali admin mengetik ulang slug pada konfirmasi ganda.
    - Semua endpoint mutasi sistem dikunci menggunakan `X-Admin-Token` (Argon2).
-3. **Mode Kantor Keep-Alive & Mini-Dock**
+3. **Mode Kantor Keep-Alive, Full-Screen & Mini-Dock**
    - Membuka aplikasi di dalam wadah iframe persisten sehingga audio, WebSocket, dan state aplikasi (seperti Senandung Room Play) tetap berjalan saat pengguna kembali ke Hall atau membuka aplikasi lain.
+   - Mendukung penuh `safe-area-inset` iPhone (atas, bawah, samping) serta tombol **Sembunyikan Bar (Layar Penuh)** dengan pil `Hall` mengambang di pojok kanan-atas di bawah area aman iOS.
+   - Mini-Status Server terintegrasi di bar Mode Kantor untuk melihat CPU, suhu, dan RAM tanpa keluar dari aplikasi aktif.
    - Mini-Dock di atas navigasi bawah memudahkan pindah 1 ketukan dan penutupan aplikasi aktif untuk menghemat RAM browser (batas maksimal 3 aplikasi di mode normal, 2 di Mode Ringan).
    - Menyertakan deteksi mixed content HTTPS ke HTTP dan tombol cepat **Tab Baru** di setiap kartu maupun bar ruang kerja.
 4. **Reroute Subdomain Reverse Proxy & Direct Port**
    - Auto-port pintar (memakai port default aplikasi atau menggeser `+1` jika bentrok) dan pendaftaran Tile otomatis di `config.yaml`.
    - Generator dan tombol **Terapkan & Reload Proxy** (`Caddyfile` / `nginx.conf`) yang otomatis menyertakan header `Content-Security-Policy: frame-ancestors 'self' <scheme>://hall.<domain>` agar embed Mode Kantor berjalan mulus.
-5. **Telemetri Server Nyata & Topologi Rute (Tab Performa)**
+5. **Telemetri Server Nyata, Alert & Topologi Rute (Tab Performa)**
    - Memantau CPU, suhu termal, RAM, partisi penyimpanan, uptime, load average, proses teratas, grafik histori `15m / 1j / 24j`, serta ringkasan **Alur Rute & Topologi Jaringan** tiap aplikasi.
-6. **Mode Aman Non-Systemd**
+   - Banner peringatan ringan (dapat ditutup) dan badge angka di header saat suhu CPU `>= 75°C`, disk utama `> 90%`, atau ada aplikasi tidak aktif.
+6. **Mode Aman Non-Systemd & Pintasan Quick Actions PWA**
    - Saat dijalankan di Windows atau Linux tanpa `systemd`/non-root, Bumiayu Hall otomatis masuk mode `safe_readonly` (Launcher, Mode Kantor, Katalog baca saja, dan preview Proxy tetap berfungsi tanpa error).
+   - Mendukung shortcut layar utama (`manifest.webmanifest`) untuk langsung membuka **Senandung**, **Bugar**, **DompetMungil**, atau **Katalog** (`/?open=<slug>` dan `/?tab=catalog`).
 
 ## Skema Versi `A.B.CC`
 
 Sumber versi utama tercatat pada [VERSION](VERSION) dan disinkronkan dalam format SemVer di [Cargo.toml](Cargo.toml):
-- **`A` (Major / Stable):** Rilis stabil besar atau perubahan arsitektur (contoh: `1.0.00` arsip di branch `v1-stable`, `2.0.00` rilis saat ini).
+- **`A` (Major / Stable):** Rilis stabil besar atau perubahan arsitektur (contoh: `1.0.00` arsip di branch `v1-stable`, `2.1.00` rilis saat ini).
 - **`B` (Beta / Feature):** Penambahan fitur dalam siklus rilis berjalan.
 - **`CC` (Canary / Bugfix):** Perbaikan bug cepat atau penyesuaian minor.
 
