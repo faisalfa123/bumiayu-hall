@@ -18,22 +18,26 @@ Untuk detail diagram sistem, flowchart instalasi/rollback, struktur direktori, d
    - Cadangan binary lama (`.bak`), health-check HTTP/TCP hingga 15 detik, dan rollback otomatis jika versi baru gagal menyala.
    - Uninstall secara default hanya menghapus service, binary, dan tile launcher; data `/var/lib/<slug>` dan `/mnt/hdd1/<slug>` tetap aman kecuali admin mengetik ulang slug pada konfirmasi ganda.
    - Semua endpoint mutasi sistem dikunci menggunakan `X-Admin-Token` (Argon2).
-3. **Mode Kantor Keep-Alive & Mini-Dock**
+3. **Mode Kantor Keep-Alive, Full-Screen & Mini-Dock**
    - Membuka aplikasi di dalam wadah iframe persisten sehingga audio, WebSocket, dan state aplikasi (seperti Senandung Room Play) tetap berjalan saat pengguna kembali ke Hall atau membuka aplikasi lain.
+   - Mendukung penuh `safe-area-inset` iPhone (atas, bawah, samping) serta tombol **Sembunyikan Bar (Layar Penuh)** dengan pil `Hall` mengambang di pojok kanan-atas di bawah area aman iOS.
+   - Mini-Status Server terintegrasi di bar Mode Kantor untuk melihat CPU, suhu, dan RAM tanpa keluar dari aplikasi aktif.
    - Mini-Dock di atas navigasi bawah memudahkan pindah 1 ketukan dan penutupan aplikasi aktif untuk menghemat RAM browser (batas maksimal 3 aplikasi di mode normal, 2 di Mode Ringan).
    - Menyertakan deteksi mixed content HTTPS ke HTTP dan tombol cepat **Tab Baru** di setiap kartu maupun bar ruang kerja.
 4. **Reroute Subdomain Reverse Proxy & Direct Port**
    - Auto-port pintar (memakai port default aplikasi atau menggeser `+1` jika bentrok) dan pendaftaran Tile otomatis di `config.yaml`.
    - Generator dan tombol **Terapkan & Reload Proxy** (`Caddyfile` / `nginx.conf`) yang otomatis menyertakan header `Content-Security-Policy: frame-ancestors 'self' <scheme>://hall.<domain>` agar embed Mode Kantor berjalan mulus.
-5. **Telemetri Server Nyata & Topologi Rute (Tab Performa)**
+5. **Telemetri Server Nyata, Alert & Topologi Rute (Tab Performa)**
    - Memantau CPU, suhu termal, RAM, partisi penyimpanan, uptime, load average, proses teratas, grafik histori `15m / 1j / 24j`, serta ringkasan **Alur Rute & Topologi Jaringan** tiap aplikasi.
-6. **Mode Aman Non-Systemd**
+   - Banner peringatan ringan (dapat ditutup) dan badge angka di header saat suhu CPU `>= 75°C`, disk utama `> 90%`, atau ada aplikasi tidak aktif.
+6. **Mode Aman Non-Systemd & Pintasan Quick Actions PWA**
    - Saat dijalankan di Windows atau Linux tanpa `systemd`/non-root, Bumiayu Hall otomatis masuk mode `safe_readonly` (Launcher, Mode Kantor, Katalog baca saja, dan preview Proxy tetap berfungsi tanpa error).
+   - Mendukung shortcut layar utama (`manifest.webmanifest`) untuk langsung membuka **Senandung**, **Bugar**, **DompetMungil**, atau **Katalog** (`/?open=<slug>` dan `/?tab=catalog`).
 
 ## Skema Versi `A.B.CC`
 
 Sumber versi utama tercatat pada [VERSION](VERSION) dan disinkronkan dalam format SemVer di [Cargo.toml](Cargo.toml):
-- **`A` (Major / Stable):** Rilis stabil besar atau perubahan arsitektur (contoh: `1.0.00` arsip di branch `v1-stable`, `2.0.00` rilis saat ini).
+- **`A` (Major / Stable):** Rilis stabil besar atau perubahan arsitektur (contoh: `1.0.00` arsip di branch `v1-stable`, `2.1.00` rilis saat ini).
 - **`B` (Beta / Feature):** Penambahan fitur dalam siklus rilis berjalan.
 - **`CC` (Canary / Bugfix):** Perbaikan bug cepat atau penyesuaian minor.
 
@@ -94,3 +98,82 @@ cargo build --release
 - **Launcher & Mode Kantor:** Ketuk kartu aplikasi di tab **Home** untuk membuka di Mode Kantor (bisa di-minimize ke Mini-Dock). Gunakan tombol ikon kanan bawah pada kartu untuk membuka langsung di Tab Baru.
 - **Pasang & Update Aplikasi:** Buka tab **Katalog**, buka kunci **Admin** (sandi default awal: `admin123` di **Pengaturan > Akses Administrator**), lalu pilih aplikasi yang ingin dipasang atau diperbarui.
 - **Reverse Proxy & Mode Kantor:** Buka **Pengaturan > Reverse Proxy & Subdomain**, aktifkan domain (atau preset `sslip.io`), simpan, lalu gunakan **Terapkan & Reload Proxy** atau salin `Caddyfile`/`nginx.conf` yang sudah menyertakan header `frame-ancestors`.
+
+## Aliran Kerja Aplikasi
+
+1. **Instalasi Awal & Deteksi Layanan Lama:** Jalankan `deploy/install.sh` untuk memasang binary `bumiayu-hall` dan menyalakan `bumiayu-hall.service`. Saat aktif, Bumiayu Hall otomatis mendeteksi unit `systemd` yang sudah ada (seperti `senandung.service`, `bugar.service`, atau `dompetmungil.service`) tanpa menimpa data pengguna.
+2. **Katalog & Instalasi Mandiri:** Saat admin memilih **Pasang** atau **Perbarui** di tab **Katalog** (atau menu checklist `install.sh`), sistem memeriksa kecocokan arsitektur (`linux-arm64` / `linux-amd64`), memilih port kosong (port default atau geser `+1` jika bentrok), mengunduh binary dari GitHub Releases, memverifikasi SHA-256 bila `checksums.txt` tersedia, mencadangkan binary lama ke `.bak`, membuat unit `bumiayu-<slug>.service`, dan menjalankan health-check 15 detik. Jika health-check gagal, sistem otomatis melakukan rollback ke `.bak`.
+3. **Registrasi & Reroute Otomatis:** Setelah layanan sehat, Bumiayu Hall mendaftarkan Tile ke `config.yaml`, mengambil ikon aplikasi, dan menyegarkan `Caddyfile`/`nginx.conf` (dengan header `Content-Security-Policy: frame-ancestors`) bila mode Reverse Proxy aktif.
+4. **Penggunaan Harian (Mode Kantor Keep-Alive):** Pengguna membuka aplikasi di dalam wadah `iframe` persisten. Saat menekan **Minimize** atau `Escape`, `iframe` dipindahkan ke container offscreen tanpa di-unmount sehingga audio, WebSocket, dan state tetap berjalan, lalu chip aplikasi muncul di **Mini-Dock** untuk pemulihan 1 ketukan atau penutupan.
+
+## Flowchart Sistem dan Alur Kerja
+
+```mermaid
+flowchart TD
+    User["Pengguna di Browser (HP / PC)"]
+    Hall["Bumiayu Hall v2 (Port 1001)"]
+    Catalog["Tab Katalog (Embedded + Sync catalog.json + Custom)"]
+    Install["Install / Update (SHA-256 opsional + Backup .bak)"]
+    Health{"Health-check 15 detik lulus?"}
+    Rollback["Auto-Rollback ke binary .bak"]
+    Register["Daftarkan Tile ke config.yaml + Auto-Port"]
+    Proxy["Reverse Proxy (Caddy/Nginx + frame-ancestors) atau Direct Port"]
+    Apps["Service Aplikasi: Senandung (:8989), Bugar (:8080), DompetMungil (:1100)"]
+    Office["Mode Kantor Keep-Alive (Iframe Pool maks 3 Normal / 2 Lite)"]
+    Dock["Mini-Dock (Minimize tetap hidup di background)"]
+
+    User --> Hall
+    Hall --> Catalog
+    Catalog --> Install
+    Install --> Health
+    Health -->|"Gagal"| Rollback
+    Health -->|"Lulus"| Register
+    Register --> Proxy
+    Proxy --> Apps
+    User --> Office
+    Office --> Proxy
+    Office -->|"Minimize / Escape"| Dock
+    Dock -->|"Restore 1 ketukan"| Office
+```
+
+Diagram lengkap (termasuk detail alur rollback dan deteksi mixed content) tersedia di [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Cara Uninstall
+
+### 1. Uninstall Aplikasi Katalog (Senandung, Bugar, DompetMungil, Custom)
+
+**Lewat Web UI (disarankan):**
+1. Buka **Pengaturan > Akses Administrator** dan buka kunci **Admin**.
+2. Masuk ke tab **Katalog**, klik **Copot** pada aplikasi yang ingin dihapus.
+3. Secara default, uninstall hanya menghentikan dan menghapus service `systemd`, binary di `/opt/bumiayu-apps/<slug>`, dan tile launcher. Data pengguna di `/var/lib/<slug>` dan `/mnt/hdd1/<slug>` **tetap aman**.
+4. Jika ingin menghapus database lokal `/var/lib/<slug>` secara permanen, centang opsi penghapusan data lalu ketik ulang `<slug>` persis sebagai konfirmasi ganda. Folder `/mnt/hdd1/<slug>` (musik/cadangan) tetap dipertahankan.
+
+**Manual lewat terminal (contoh untuk `senandung`):**
+```bash
+SLUG="senandung"
+sudo systemctl stop "bumiayu-${SLUG}.service" "${SLUG}.service" 2>/dev/null || true
+sudo systemctl disable "bumiayu-${SLUG}.service" "${SLUG}.service" 2>/dev/null || true
+sudo rm -f "/etc/systemd/system/bumiayu-${SLUG}.service"
+sudo systemctl daemon-reload
+sudo rm -rf "/opt/bumiayu-apps/${SLUG}"
+```
+Data di `/var/lib/<slug>`, `/etc/bumiayu-apps/<slug>.env`, dan `/mnt/hdd1/<slug>` tidak tersentuh oleh perintah di atas.
+
+### 2. Uninstall Bumiayu Hall
+
+Perintah berikut menghentikan dan menghapus service serta binary **Bumiayu Hall**, sambil tetap menyimpan konfigurasi di `/etc/bumiayu-hall` dan seluruh aplikasi/data yang sudah terpasang:
+```bash
+sudo systemctl stop bumiayu-hall.service 2>/dev/null || true
+sudo systemctl disable bumiayu-hall.service 2>/dev/null || true
+sudo rm -f /etc/systemd/system/bumiayu-hall.service
+sudo systemctl daemon-reload
+sudo rm -f /usr/local/bin/bumiayu-hall /usr/local/bin/bumiayu-hall.bak
+```
+
+Opsional, jika ingin ikut menghapus konfigurasi, sandi Admin (`secrets.json`), dan cache ikon Bumiayu Hall:
+```bash
+sudo rm -rf /etc/bumiayu-hall
+```
+
+Catatan: menghapus Bumiayu Hall tidak menghentikan atau menghapus aplikasi yang sudah terpasang di `/opt/bumiayu-apps/<slug>` maupun data di `/var/lib/<slug>` dan `/mnt/hdd1/<slug>`.
+

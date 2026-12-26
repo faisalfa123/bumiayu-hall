@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-status-bar-style" id="apple-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="Bumiayu Hall" />
     <meta name="theme-color" content="#F4FBF4" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -21,6 +21,10 @@
         var tc = document.querySelector('meta[name="theme-color"]');
         if (tc) {
           tc.setAttribute('content', isDark ? '#0E1511' : '#F4FBF4');
+        }
+        var sb = document.getElementById('apple-status-bar-style');
+        if (sb) {
+          sb.setAttribute('content', isDark ? 'black-translucent' : 'default');
         }
         if (localStorage.getItem('bumiayu-lite-mode') === 'true') {
           document.documentElement.classList.add('lite-mode');

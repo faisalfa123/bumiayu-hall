@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.1.00] - 2026-12-26
+### Fixed & Added
+- **Perbaikan Safe-Area iPhone PWA & Tinggi Bar Mode Kantor (`frontend/index.html`, `App.tsx`, `OfficeWorkspace.tsx`)**:
+  - Menambahkan `env(safe-area-inset-top)`, `env(safe-area-inset-left)`, dan `env(safe-area-inset-right)` pada wrapper utama aplikasi serta `#office-workspace-bar` agar tidak lagi menabrak jam, sinyal, dan baterai iPhone.
+  - Mengubah meta `apple-mobile-web-app-status-bar-style` agar mengikuti tema (`default` pada mode siang, `black-translucent` pada mode malam) sehingga teks status bar iOS selalu terbaca.
+  - Mengganti offset `top` hardcode (`top-[104px]` / `top-[56px]`) dengan pengukuran tinggi nyata `#office-workspace-bar` menggunakan `ResizeObserver`, mencegah teks bantuan terpotong atau menindih iframe aplikasi seperti Senandung.
+  - Meringkas banner bantuan menjadi 1 baris padat, menyimpan status tutup secara permanen di `localStorage` (`bumiayu_office_hint_dismissed`), dan menyediakan tombol **Info** untuk membukanya kembali (atau reset lewat tombol ulangi tutorial).
+- **Mode Layar Penuh (Sembunyikan Bar) di Mode Kantor (`OfficeWorkspace.tsx`)**:
+  - Menambahkan tombol **Sembunyikan Bar** agar ruang layar HP maksimal saat membuka aplikasi seperti Senandung.
+  - Saat bar disembunyikan, tombol pil mengambang `Hall` muncul di pojok kanan-atas tepat di bawah `safe-area-inset-top` agar tidak menutupi bottom navigation aplikasi target.
+- **Mini-Status Server di Bar Mode Kantor (`OfficeWorkspace.tsx`)**:
+  - Menampilkan titik status kesehatan server (dan suhu CPU bila tersedia) langsung di bar Mode Kantor; mengetuknya membuka baris ringkas `CPU %`, suhu, dan `RAM` tanpa menambah beban polling baru.
+- **Notifikasi Alert Sederhana (`AlertBanner.tsx`, `TopHeader.tsx`)**:
+  - Menampilkan banner peringatan yang dapat ditutup sementara (`sessionStorage`) di bagian atas tab **Home** dan **Performa** serta badge jumlah peringatan pada ikon header saat suhu CPU `>= 75°C`, disk utama `> 90%`, atau ada layanan berstatus `Down` / `Offline` / `Stopped`.
+- **Pintasan Quick Actions PWA (`manifest.webmanifest`, `App.tsx`)**:
+  - Memperbarui warna `manifest.webmanifest` agar selaras dengan `DESIGN.md` (`#F4FBF4` / `#076453`) dan menambahkan shortcut layar utama untuk **Senandung** (`/?open=senandung`), **Bugar** (`/?open=bugar`), **DompetMungil** (`/?open=dompetmungil`), dan **Katalog** (`/?tab=catalog`).
+
 ## [2.0.00] - 2026-12-23
 ### Added & Changed (Major Architecture Release)
 - **Standalone App Manager & Katalog Hybrid (`src/catalog.rs`, `src/manager.rs`, `catalog.json`)**:
@@ -24,6 +41,7 @@
   - Mengganti tab `3D · Soon` dengan tab **Katalog**, memindahkan ringkasan **Alur Rute & Topologi Jaringan** ke tab **Performa**, serta menghapus `Topology3DTab.tsx`.
   - Menerapkan aturan `DESIGN.md` dan `antislop` Mode 1: menghapus pola titik `.ghibli-bg`, menghapus sparkle dekoratif di header, menghentikan seluruh animasi loop > 5 detik, menyesuaikan kontras status mode siang agar lolos WCAG AA (`>= 4.5:1` teks / `>= 3:1` UI), memperbaiki semantik `AppTileCard` (tanpa `<button>` di dalam `<a>`), serta menaikkan tap target mobile minimal 44px.
 - **Installer CLI/TUI v2 (`deploy/install.sh`)**: Menambahkan menu pilihan aplikasi katalog (`whiptail` atau prompt bernomor dengan opsi `--skip-apps`/`--non-interactive`), cadangan `.bak`, verifikasi SHA-256 opsional, dan health-check otomatis.
+- **Dokumentasi `README.md`**: Menambahkan ringkasan aliran kerja aplikasi, flowchart Mermaid (instalasi, auto-rollback, proxy, Mode Kantor Keep-Alive, Mini-Dock), serta panduan uninstall aman untuk aplikasi katalog maupun Bumiayu Hall.
 - **Kompatibilitas**: Skema `config.yaml` v1 tetap kompatibel penuh karena seluruh field baru (`office`, `catalog_sync_url`, `custom_catalog`, `reverse_proxy.config_path`, `reverse_proxy.auto_reload`, `tiles[].open_mode`, `tiles[].managed_by`) memakai `#[serde(default)]`.
 
 ## [1.0.00] - 2026-12-23

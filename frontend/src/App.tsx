@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import {
   AppConfig,
@@ -11,6 +11,7 @@ import {
   SystemInfo,
 } from './types';
 import { ActiveAppsDock } from './components/ActiveAppsDock';
+import { AlertBanner, computeServerAlerts } from './components/AlertBanner';
 import { BottomNav } from './components/BottomNav';
 import { CatalogTab } from './components/CatalogTab';
 import { HomeTab } from './components/HomeTab';
@@ -64,6 +65,18 @@ export default function App() {
   const [officeSessions, setOfficeSessions] = useState<OfficeSession[]>([]);
   const [focusedOfficeSlug, setFocusedOfficeSlug] = useState<string | null>(null);
   const [pendingEvictTile, setPendingEvictTile] = useState<DashboardTile | null>(null);
+  const [hintGloballyDismissed, setHintGloballyDismissed] = useState(
+    () => localStorage.getItem('bumiayu_office_hint_dismissed') === 'true'
+  );
+  const [dismissedAlerts, setDismissedAlerts] = useState<string[]>(() => {
+    try {
+      const raw = sessionStorage.getItem('bumiayu_dismissed_alerts');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const shortcutHandledRef = useRef(false);
 
   const isAdmin = Boolean(adminToken);
 
@@ -77,6 +90,10 @@ export default function App() {
       const tc = document.querySelector('meta[name="theme-color"]');
       if (tc) {
         tc.setAttribute('content', next ? '#0E1511' : '#F4FBF4');
+      }
+      const sb = document.getElementById('apple-status-bar-style');
+      if (sb) {
+        sb.setAttribute('content', next ? 'black-translucent' : 'default');
       }
       return next;
     });
@@ -422,11 +439,70 @@ export default function App() {
     setFocusedOfficeSlug(slug);
   };
 
-  const handleDismissOfficeHint = (slug: string) => {
-    setOfficeSessions((prev) =>
-      prev.map((s) => (s.slug === slug ? { ...s, hintDismissed: true } : s))
-    );
+  const handleDismissHintForever = () => {
+    setHintGloballyDismissed(true);
+    try {
+      localStorage.setItem('bumiayu_office_hint_dismissed', 'true');
+    } catch {}
   };
+
+  const handleResetOfficeHint = () => {
+    setHintGloballyDismissed(false);
+    try {
+      localStorage.removeItem('bumiayu_office_hint_dismissed');
+    } catch {}
+  };
+
+  const handleDismissAlert = (id: string) => {
+    setDismissedAlerts((prev) => {
+      if (prev.includes(id)) return prev;
+      const next = [...prev, id];
+      try {
+        sessionStorage.setItem('bumiayu_dismissed_alerts', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const serverAlerts = useMemo(
+    () => computeServerAlerts(capsule, perf, tiles),
+    [capsule, perf, tiles]
+  );
+  const visibleAlertCount = serverAlerts.filter(
+    (a) => !dismissedAlerts.includes(a.id)
+  ).length;
+
+  useEffect(() => {
+    if (loading || shortcutHandledRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab');
+    const openParam = params.get('open');
+    if (!tabParam && !openParam) {
+      shortcutHandledRef.current = true;
+      return;
+    }
+
+    if (tabParam && ['home', 'catalog', 'perf', 'settings'].includes(tabParam)) {
+      setActiveTab(tabParam as BottomTab);
+    }
+
+    if (openParam) {
+      const targetTile = tiles.find(
+        (t) => t.slug.toLowerCase() === openParam.trim().toLowerCase()
+      );
+      if (targetTile) {
+        setActiveTab('home');
+        handleOpenApp(targetTile);
+      } else {
+        setActiveTab('catalog');
+      }
+    }
+
+    shortcutHandledRef.current = true;
+    try {
+      window.history.replaceState({}, '', window.location.pathname);
+    } catch {}
+  }, [loading, tiles]);
 
   const dockVisible = officeSessions.length > 0 && focusedOfficeSlug === null;
   const shellHidden = focusedOfficeSlug !== null;
@@ -435,7 +511,7 @@ export default function App() {
     <>
       <div
         aria-hidden={shellHidden}
-        className={`min-h-screen w-full max-w-md md:max-w-2xl lg:max-w-4xl mx-auto flex flex-col px-page-margin pt-page-margin ${
+        className={`min-h-screen w-full max-w-md md:max-w-2xl lg:max-w-4xl mx-auto flex flex-col pt-[calc(env(safe-area-inset-top)+16px)] pl-[calc(env(safe-area-inset-left)+16px)] pr-[calc(env(safe-area-inset-right)+16px)] ${
           dockVisible ? 'pb-36' : 'pb-bottom-clearance'
         } gap-section-gap ${shellHidden ? 'invisible pointer-events-none' : ''}`}
       >
@@ -448,10 +524,19 @@ export default function App() {
           isAdmin={isAdmin}
           isDark={isDark}
           isOnline={!loadError}
+          alertCount={visibleAlertCount}
           activeTab={activeTab}
           onToggleTheme={toggleTheme}
           onOpenSettings={() => setActiveTab('settings')}
         />
+
+        {(activeTab === 'home' || activeTab === 'perf') && (
+          <AlertBanner
+            alerts={serverAlerts}
+            dismissedIds={dismissedAlerts}
+            onDismiss={handleDismissAlert}
+          />
+        )}
 
         {activeTab === 'home' && (
           <HomeTab
@@ -534,7 +619,10 @@ export default function App() {
               onSyncServerApps={handleSyncServerApps}
               onIconsRefreshed={() => setIconCacheBust(Date.now())}
               onReloadAll={loadData}
-              onReplayGuide={() => setGuideOpen(true)}
+              onReplayGuide={() => {
+                handleResetOfficeHint();
+                setGuideOpen(true);
+              }}
               onAdminLogin={handleAdminLogin}
               onLockAdmin={handleLockAdmin}
             />
@@ -580,11 +668,13 @@ export default function App() {
       <OfficeWorkspace
         sessions={officeSessions}
         focusedSlug={focusedOfficeSlug}
+        capsule={capsule}
         iconCacheBust={iconCacheBust}
+        hintGloballyDismissed={hintGloballyDismissed}
         onFocusSession={handleRestoreOfficeSession}
         onMinimize={() => setFocusedOfficeSlug(null)}
         onCloseSession={handleCloseOfficeSession}
-        onDismissHint={handleDismissOfficeHint}
+        onDismissHintForever={handleDismissHintForever}
       />
 
       {pendingEvictTile && oldestSession && (

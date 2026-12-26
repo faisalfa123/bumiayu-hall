@@ -94,3 +94,9 @@ Catatan penting: `#10B981` dan `#F59E0B` hanya mencapai 2.41:1 dan 2.04:1 di ata
 - Menghapus animasi loop terus-menerus melebihi 5 detik (`animate-live-breathe`, `animate-mascot-float`, `animate-twinkle-soft`, `animate-nav-float`, `animate-flow-dash`, `animate-packet-drop`) (R-19, R-39).
 - Menghindari karakter em dash, emoji dekoratif pada judul/tombol, serta klaim atau angka tanpa sumber data nyata (R-02, R-04, R-17, R-36).
 - Memastikan seluruh tombol, tautan, dan kontrol memiliki elemen HTML semantik asli (tidak menaruh `<button>` di dalam `<a>`), `cursor: pointer`, label jelas, fokus keyboard terlihat, ukuran tap target minimal 44px pada aksi utama mobile, serta state loading, empty, dan error (R-03, R-26, R-27, R-32, R-39).
+
+## Standar Safe-Area PWA iPhone (v2.1.00)
+- `apple-mobile-web-app-status-bar-style` mengikuti tema aktif (`default` pada mode siang agar teks status bar gelap terbaca jelas, `black-translucent` pada mode malam).
+- Wrapper utama (`App.tsx`) dan bar Mode Kantor (`OfficeWorkspace.tsx`) wajib memberi padding `env(safe-area-inset-top)`, `env(safe-area-inset-left)`, dan `env(safe-area-inset-right)` agar tidak menabrak notch, Dynamic Island, maupun indikator jam/baterai iOS.
+- Posisi `<iframe>` di Mode Kantor dihitung dinamis memakai `ResizeObserver` terhadap tinggi asli `#office-workspace-bar` (bukan nilai piksel hardcode). Saat mode layar penuh aktif, tombol pil `Hall` diletakkan di pojok kanan-atas di bawah `safe-area-inset-top`.
+- `AlertBanner` memakai warna `tertiary` (`#874800` / `#FFB77D`) untuk peringatan dan `danger` (`#B3261E` / `#FFB4AB`) untuk kondisi kritis, selalu berpasangan dengan ikon `AlertTriangle` dan tombol tutup `44px`.
