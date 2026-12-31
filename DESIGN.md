@@ -100,3 +100,9 @@ Catatan penting: `#10B981` dan `#F59E0B` hanya mencapai 2.41:1 dan 2.04:1 di ata
 - Wrapper utama (`App.tsx`) dan bar Mode Kantor (`OfficeWorkspace.tsx`) wajib memberi padding `env(safe-area-inset-top)`, `env(safe-area-inset-left)`, dan `env(safe-area-inset-right)` agar tidak menabrak notch, Dynamic Island, maupun indikator jam/baterai iOS.
 - Posisi `<iframe>` di Mode Kantor dihitung dinamis memakai `ResizeObserver` terhadap tinggi asli `#office-workspace-bar` (bukan nilai piksel hardcode). Saat mode layar penuh aktif, tombol pil `Hall` diletakkan di pojok kanan-atas di bawah `safe-area-inset-top`.
 - `AlertBanner` memakai warna `tertiary` (`#874800` / `#FFB77D`) untuk peringatan dan `danger` (`#B3261E` / `#FFB4AB`) untuk kondisi kritis, selalu berpasangan dengan ikon `AlertTriangle` dan tombol tutup `44px`.
+
+## Standar Chat AI White-Label & Sub-menu Admin (v2.2.00)
+- `ChatOverlay` menggunakan permukaan solid (`light-surface` / `dark-surface`) tanpa blur berlebih (R-10) dan transisi satu kali `animate-chat-enter` (240ms) saat dibuka dari kolom pencarian Home, dimatikan otomatis pada `prefers-reduced-motion` dan `lite-mode`.
+- Header chat bersifat white-label: hanya menampilkan judul `Asisten Bumiayu Hall`, titik status statis (tanpa pulse), status netral (`Siap` / `Batas Kuota` / `Belum Aktif`), dan indikator `Zero-ID`.
+- Kartu Verifikasi `Bugar` dan `DompetMungil` dipisah per aplikasi dengan target sentuh minimal `44px`, input kredensial sekali pakai hanya muncul ketika server tujuan meminta autentikasi, serta label dan fokus keyboard terlihat jelas di mode terang dan gelap.
+- Sub-menu Admin v2.2 (`Bridge & AI`, `Privasi & RAG`, `Akses Server`, `Update & Dependensi`) memakai navigasi tab pil `role="tablist"`, grafik batang token berbasis data SQLite nyata, dan palet warna sesuai token `DESIGN.md`.

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import {
   AppConfig,
+  AppLaunchCard,
   CatalogResponse,
   DashboardTile,
   JobEvent,
@@ -14,6 +15,7 @@ import { ActiveAppsDock } from './components/ActiveAppsDock';
 import { AlertBanner, computeServerAlerts } from './components/AlertBanner';
 import { BottomNav } from './components/BottomNav';
 import { CatalogTab } from './components/CatalogTab';
+import { ChatOverlay } from './components/ChatOverlay';
 import { HomeTab } from './components/HomeTab';
 import { OfficeWorkspace } from './components/OfficeWorkspace';
 import { OnboardingGuide } from './components/OnboardingGuide';
@@ -59,6 +61,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<BottomTab>('home');
   const [serviceStates, setServiceStates] = useState<Record<string, boolean>>({});
   const [guideOpen, setGuideOpen] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
   const [iconCacheBust, setIconCacheBust] = useState<number>(0);
 
   // Mode Kantor Keep-Alive Pool
@@ -557,6 +560,7 @@ export default function App() {
             onToggleService={toggleService}
             onOpenCatalog={() => setActiveTab('catalog')}
             onOpenSettings={() => setActiveTab('settings')}
+            onOpenChat={() => setChatOpen(true)}
           />
         )}
 
@@ -597,6 +601,7 @@ export default function App() {
               systemInfo={systemInfo}
               mastermindStatus={dashboard?.mastermind ?? null}
               adminToken={adminToken}
+              jobLogs={jobLogs}
               isAdmin={isAdmin}
               userName={userName}
               avatarUrl={avatarUrl}
@@ -664,6 +669,43 @@ export default function App() {
           onNavigateTab={setActiveTab}
         />
       </div>
+
+      <ChatOverlay
+        open={chatOpen}
+        userName={userName}
+        iconCacheBust={iconCacheBust}
+        onClose={() => setChatOpen(false)}
+        onLaunchApp={async (card: AppLaunchCard) => {
+          try {
+            await fetch(`/api/v2/apps/${encodeURIComponent(card.slug)}/ensure-running`, {
+              method: 'POST',
+            });
+          } catch {}
+          setChatOpen(false);
+          const found = tiles.find(
+            (t) => t.slug.toLowerCase() === card.slug.toLowerCase()
+          );
+          if (found) {
+            handleOpenApp(found);
+          } else {
+            const synthetic: DashboardTile = {
+              id: `${card.slug}-chat`,
+              name: card.name,
+              slug: card.slug,
+              target_url: card.target_url,
+              icon: 'app',
+              icon_url: card.icon_url,
+              color: card.color,
+              size: 'medium',
+              category: card.category,
+              open_mode: 'office',
+              managed_by: 'hall',
+              status: card.running ? 'Live' : 'Stopped',
+            };
+            handleOpenApp(synthetic);
+          }
+        }}
+      />
 
       <OfficeWorkspace
         sessions={officeSessions}

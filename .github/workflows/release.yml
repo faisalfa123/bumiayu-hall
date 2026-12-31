@@ -57,6 +57,7 @@ jobs:
       - name: Build Rust Binary
         env:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
         run: cargo build --release --target ${{ matrix.target }}
 
       - name: Package Artifact
@@ -67,6 +68,18 @@ jobs:
             cp "target/${{ matrix.target }}/release/bumiayu-hall.exe" "dist/${{ matrix.name }}"
           else
             cp "target/${{ matrix.target }}/release/bumiayu-hall" "dist/${{ matrix.name }}"
+          fi
+
+      - name: Verify Binary Size (< 50 MB)
+        shell: bash
+        run: |
+          MAX_BYTES=52428800
+          BIN_PATH="dist/${{ matrix.name }}"
+          SIZE=$(wc -c < "$BIN_PATH" | tr -d ' ')
+          echo "Binary size: ${SIZE} bytes (limit: ${MAX_BYTES} bytes)"
+          if [ "$SIZE" -ge "$MAX_BYTES" ]; then
+            echo "ERROR: Binary exceeds 50 MB limit!"
+            exit 1
           fi
 
       - name: Upload to GitHub Release

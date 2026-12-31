@@ -1,5 +1,28 @@
 # Changelog
 
+## [2.2.00] - 2026-12-31
+### Added & Changed
+- **Integrasi Asisten AI Hybrid (`9router-go`), Guardrail Rp0 & White-Label (`src/ai_engine.rs`, `src/db.rs`, `src/v2_api.rs`)**:
+  - Menambahkan database terpusat SQLite `hall.db` (WAL, izin `0600`, `rusqlite` bundled dengan FTS5) serta enkripsi simetris lokal `ChaCha20Poly1305` (`hall.key`) untuk menyimpan konfigurasi AI, model gratis, penggunaan token, kamus medis, dan draft `PENDING` secara sinkron antara Web UI Admin dan Terminal TUI. File `config.yaml` dan `secrets.json` lama tetap utuh.
+  - Mode routing **Hybrid**: memprioritaskan `9router-go` lokal (`http://127.0.0.1:20130/v1`) dengan dukungan fallback langsung ke provider OpenAI-compatible gratis bila admin mengisi API key.
+  - **Hard Free-Only Lock (Rp0)**: menolak model non-`free` di level validasi API, pre-dispatch, dan constraint `CHECK (tier = 'free')` SQLite.
+  - Pelacakan token harian/bulanan (`prompt_tokens`, `completion_tokens`, `total_tokens`), rate limit per sesi anonim, auto-switch di ambang aman default `90%`, serta cooldown dan fallback otomatis saat HTTP `429`, `402`, atau error billing. Jika semua kuota gratis penuh, panggilan dihentikan dengan pesan ramah tanpa biaya.
+  - Antarmuka pengguna biasa bersifat white-label penuh: hanya menampilkan status netral (`Siap`, `Batas Kuota`, atau `Belum Aktif`) tanpa membocorkan nama provider, model, atau router.
+- **Search-to-Chat AI, Peluncur 0-Token & Bridge Aplikasi Ephemeral (`src/bridge.rs`, `frontend/src/components/ChatOverlay.tsx`, `HomeTab.tsx`)**:
+  - Mengetuk kolom pencarian di **Home** membuka layar **Asisten Bumiayu Hall** dengan animasi halus `animate-chat-enter` (menghormati `prefers-reduced-motion` dan `lite-mode`).
+  - Mengetik nama aplikasi terdaftar (`senandung`, `bugar`, `dompetmungil`) dideteksi lokal (0 token AI) dan menampilkan kartu peluncur bergambar; mengetuknya menyalakan layanan otomatis bila mati (`POST /api/v2/apps/:slug/ensure-running`) lalu membukanya di `Kantor Keep-Alive`.
+  - Narasi kesehatan dan pengeluaran menghasilkan Kartu Verifikasi terpisah (`Bugar` dan `DompetMungil`) dengan tombol **Konfirmasi & Simpan** / **Batal**. Kredensial Bugar (PIN) dan DompetMungil (username/password) tidak disimpan di server dan hanya diminta sementara saat pengguna mengonfirmasi simpan.
+  - Riwayat percakapan disimpan sementara di `sessionStorage` browser saja (Zero-ID).
+- **Privasi Zero-ID, RAG Medis FTS5 & Pencarian Whitelist (`src/privacy.rs`, `src/rag.rs`)**:
+  - Sensor lokal sebelum panggilan keluar ke AI: email (`[EMAIL_1]`), telepon (`[TELP_1]`), NIK 16 digit (`[ID_1]`), alamat jalan (`[ALAMAT_1]`), dan nama (`[USER]`).
+  - Kamus kesehatan lokal SQLite FTS5 berisi 10 entri awal, detektor kata kunci darurat (*red flag*) lokal (119 / IGD), pencarian web live ketat khusus 6 domain whitelist (`kemkes.go.id`, `who.int`, `cdc.gov`, `nhs.uk`, `mayoclinic.org`, `medlineplus.gov`) dengan validasi host anti-spoof dan fallback otomatis ke FTS5 saat offline, serta disclaimer edukasi medis.
+- **Terminal TUI & Sub-menu Admin Sinkron (`src/tui.rs`, `frontend/src/components/AdminAiSettings.tsx`, `SettingsTab.tsx`)**:
+  - Menambahkan subperintah `bumiayu-hall tui` (`ratatui` + `crossterm`), `bumiayu-hall deps`, dan `bumiayu-hall status` (plus wrapper `/usr/local/bin/bumiayu-hall-tui`).
+  - Menambahkan 4 sub-menu Admin di dalam tab **Pengaturan** (`Bridge & AI`, `Privasi & RAG`, `Akses Server` Privat vs Publish tersinkron ke `reverse_proxy`, dan `Update & Dependensi` bergaya `apt`).
+- **Smart Installer `apt`-style & Batas Ukuran Biner 50 MB (`deploy/install.sh`, `Cargo.toml`, `.github/workflows/release.yml`)**:
+  - Menambahkan pemindaian dependensi otomatis, estimasi ukuran unduhan, konfirmasi `[Y/n]`, dukungan `--dry-run`, `--check-deps`, `--update`, `--skip-9router`, pemasangan `9router-go` terverifikasi SHA-256 ke `bumiayu-9router.service`, serta wrapper `bumiayu-hall-tui`.
+  - Menaikkan batas ukuran biner Bumiayu Hall dari 12 MB menjadi 50 MB (`MAX_BYTES=52428800`), mengaktifkan profil rilis hemat ukuran (`lto = "thin"`, `strip = true`), dan menambahkan `CC_aarch64_unknown_linux_gnu` di CI untuk cross-compile SQLite ARM64.
+
 ## [2.1.00] - 2026-12-26
 ### Fixed & Added
 - **Perbaikan Safe-Area iPhone PWA & Tinggi Bar Mode Kantor (`frontend/index.html`, `App.tsx`, `OfficeWorkspace.tsx`)**:

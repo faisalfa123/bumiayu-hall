@@ -21,6 +21,7 @@ interface HomeTabProps {
   onToggleService: (slug: string, next: boolean) => void;
   onOpenCatalog: () => void;
   onOpenSettings: () => void;
+  onOpenChat: () => void;
 }
 
 export function HomeTab({
@@ -41,6 +42,7 @@ export function HomeTab({
   onToggleService,
   onOpenCatalog,
   onOpenSettings,
+  onOpenChat,
 }: HomeTabProps) {
   const [query, setQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState('all');
@@ -200,40 +202,34 @@ export function HomeTab({
       </section>
 
       <section aria-label="Pencarian dan filter kategori" className="flex flex-col gap-md">
-        <form
-          role="search"
-          onSubmit={(e) => e.preventDefault()}
-          className="relative flex items-center w-full bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline rounded-input focus-within:border-light-primary dark:focus-within:border-dark-primary transition-colors duration-filter-switch ease-filter-switch"
+        <button
+          id="app-search"
+          type="button"
+          onClick={onOpenChat}
+          aria-label="Buka Asisten Bumiayu Hall atau cari aplikasi"
+          className="relative flex items-center justify-between w-full min-h-[44px] py-sm pl-lg pr-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline rounded-input text-left hover:border-light-primary dark:hover:border-dark-primary transition-colors duration-filter-switch ease-filter-switch"
         >
-          <label htmlFor="app-search" className="sr-only">
-            Cari aplikasi
-          </label>
-          <input
-            id="app-search"
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Cari aplikasi..."
-            className="w-full bg-transparent border-0 min-h-[44px] py-sm pl-lg pr-12 font-body text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:outline-none"
-          />
-          {query ? (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              aria-label="Hapus pencarian"
-              className="absolute right-1 inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-primary dark:hover:text-dark-primary"
-            >
-              <X className="w-4 h-4" aria-hidden="true" />
-            </button>
-          ) : (
-            <span
-              className="absolute right-3 inline-flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant pointer-events-none"
-              aria-hidden="true"
-            >
-              <Search className="w-[18px] h-[18px]" />
-            </span>
-          )}
-        </form>
+          <span className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+            Cari aplikasi atau tanyakan sesuatu...
+          </span>
+          <span
+            className="inline-flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0 ml-sm"
+            aria-hidden="true"
+          >
+            <Search className="w-[18px] h-[18px]" />
+          </span>
+        </button>
+
+        {query && (
+          <button
+            type="button"
+            onClick={() => setQuery('')}
+            className="self-start inline-flex items-center gap-xs min-h-[36px] px-sm rounded-sm border border-light-outline dark:border-dark-outline font-label text-label-sm"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Hapus filter</span>
+          </button>
+        )}
 
         {categories.length > 0 && (
           <div

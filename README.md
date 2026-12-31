@@ -6,7 +6,29 @@ Bumiayu Hall tidak membundel binary aplikasi lain ke dalam dirinya. Aplikasi res
 
 Untuk detail diagram sistem, flowchart instalasi/rollback, struktur direktori, dan kontrak API, baca [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Untuk standar visual, warna, dan aksesibilitas, baca [DESIGN.md](DESIGN.md).
 
-## Fitur Utama v2.0.00
+## Fitur Utama v2.2.00 (Pembaruan Minor)
+
+1. **Search-to-Chat AI White-Label & Peluncur Instan 0-Token**
+   - Mengetuk kolom pencarian di **Home** membuka layar **Asisten Bumiayu Hall** dengan animasi halus slide-up. Pengguna biasa hanya melihat status netral (`Siap`) tanpa nama provider, model, atau router.
+   - Mengetik nama aplikasi terdaftar (`senandung`, `bugar`, `dompetmungil`) langsung menampilkan kartu aplikasi lokal (0 token AI), menyalakan layanan otomatis bila sedang mati, dan membukanya di `Kantor Keep-Alive`.
+   - Riwayat percakapan hanya disimpan sementara di `sessionStorage` browser (Zero-ID).
+2. **Bridge Lintas Aplikasi (Human-in-the-Loop)**
+   - Pesan aktivitas olahraga/kesehatan maupun pengeluaran otomatis diekstrak menjadi **Kartu Verifikasi** terpisah (`Bugar` dan `DompetMungil`) dengan tombol **Konfirmasi & Simpan** / **Batal**.
+   - Kredensial `Bugar` (PIN) dan `DompetMungil` (username/password) tidak disimpan di server dan diminta hanya saat konfirmasi simpan.
+3. **Engine AI `9router-go` Hybrid & Guardrail Nol Biaya (Rp0)**
+   - Menghubungkan ke `9router-go` lokal (`http://127.0.0.1:20130/v1`, dikelola via `bumiayu-9router.service`) dengan opsi fallback ke provider gratis OpenAI-compatible.
+   - **Hard Free-Only Lock** menolak model berbayar di konfigurasi, SQLite, dan sebelum request dikirim; otomatis beralih ke model gratis berikutnya saat mencapai ambang aman (`90%`), `429`, atau error billing.
+4. **Privasi Zero-ID & Konsultasi Kesehatan Terjaga**
+   - Sensor otomatis nama, telepon, email, NIK, dan alamat sebelum keluar ke layanan AI.
+   - SQLite FTS5 lokal + pencarian web ketat khusus 6 domain medis whitelist (`kemkes.go.id`, `who.int`, `cdc.gov`, `nhs.uk`, `mayoclinic.org`, `medlineplus.gov`) + detektor red-flag darurat (119 / IGD) + disclaimer edukasi medis.
+5. **Konfigurasi Ganda Sinkron (Web Admin & Terminal TUI)**
+   - Sub-menu Admin di tab **Pengaturan**: `Bridge & AI`, `Privasi & RAG`, `Akses Server` (Privat Tailscale vs Publish Domain), dan `Update & Dependensi` bergaya `apt`.
+   - Terminal TUI interaktif via perintah SSH `bumiayu-hall-tui` (atau `bumiayu-hall tui --db /etc/bumiayu-hall/hall.db`), sinkron penuh dengan `hall.db`.
+6. **Smart Installer `apt`-style & Batas Biner 50 MB**
+   - `deploy/install.sh` memindai dependensi (`sqlite3`, `curl`, `git`, `9router-go`, `tailscale`, `cloudflared`), menampilkan fungsi dan estimasi ukuran unduhan, lalu meminta konfirmasi `[Y/n]`. Mendukung `--dry-run`, `--check-deps`, `--update`, `--skip-9router`, dan `--skip-apps`.
+   - Batas ukuran biner utama dinaikkan dari 12 MB menjadi **50 MB**.
+
+## Fitur Inti v2.0.00 - v2.1.00
 
 1. **Katalog Hybrid & Standalone App Manager (Tab Katalog)**
    - Katalog bawaan tertanam (`catalog.json`) berisi **Senandung** (port `8989`), **Bugar** (port `8080`, khusus ARM64), dan **DompetMungil** (port `1100`), ditambah sinkronisasi online dan form tambah aplikasi custom.
@@ -37,7 +59,7 @@ Untuk detail diagram sistem, flowchart instalasi/rollback, struktur direktori, d
 ## Skema Versi `A.B.CC`
 
 Sumber versi utama tercatat pada [VERSION](VERSION) dan disinkronkan dalam format SemVer di [Cargo.toml](Cargo.toml):
-- **`A` (Major / Stable):** Rilis stabil besar atau perubahan arsitektur (contoh: `1.0.00` arsip di branch `v1-stable`, `2.1.00` rilis saat ini).
+- **`A` (Major / Stable):** Rilis stabil besar atau perubahan arsitektur (contoh: `1.0.00` arsip di branch `v1-stable`, `2.2.00` rilis saat ini).
 - **`B` (Beta / Feature):** Penambahan fitur dalam siklus rilis berjalan.
 - **`CC` (Canary / Bugfix):** Perbaikan bug cepat atau penyesuaian minor.
 

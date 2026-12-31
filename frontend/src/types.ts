@@ -278,3 +278,214 @@ export interface MobilePerformanceResponse {
   load_avg_5?: number;
   history?: TelemetryHistory;
 }
+
+// ============================================================
+// v2.2.00 Chat AI, Bridge, Zero-ID, RAG, Access & Smart Deps
+// ============================================================
+
+export interface AppLaunchCard {
+  slug: string;
+  name: string;
+  category: string;
+  color: string;
+  icon_url: string;
+  target_url: string;
+  status: string;
+  running: boolean;
+  needs_start: boolean;
+}
+
+export interface PendingDraft {
+  id: string;
+  target_app: 'bugar' | 'dompetmungil' | string;
+  target_label: string;
+  draft_type: string;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  status: 'PENDING' | 'CONFIRMED' | 'CANCELLED' | string;
+  error_message: string;
+}
+
+export interface RedFlagAlert {
+  severity: string;
+  matched_terms: string[];
+  title: string;
+  guidance: string;
+}
+
+export interface MedicalCitation {
+  title: string;
+  domain: string;
+  url?: string | null;
+  snippet: string;
+  source_type: string;
+}
+
+export interface ChatApiResponse {
+  status_label: string;
+  reply: string;
+  app_card?: AppLaunchCard | null;
+  drafts?: PendingDraft[];
+  red_flag?: RedFlagAlert | null;
+  citations?: MedicalCitation[];
+  disclaimer?: string | null;
+  redactions_count?: number;
+  ai_called?: boolean;
+  tokens_used?: number;
+  quota_exhausted?: boolean;
+  rate_limited?: boolean;
+}
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  app_card?: AppLaunchCard | null;
+  drafts?: PendingDraft[];
+  red_flag?: RedFlagAlert | null;
+  citations?: MedicalCitation[];
+  disclaimer?: string | null;
+  redactions_count?: number;
+  ai_called?: boolean;
+  error?: boolean;
+  ts: number;
+}
+
+export interface AiSettingsView {
+  router_base_url: string;
+  router_api_key_set: boolean;
+  hybrid_direct_fallback: boolean;
+  auto_switch_threshold_pct: number;
+  per_user_rpm_limit: number;
+  zero_id_enabled: boolean;
+  medical_web_search_enabled: boolean;
+  server_access_mode: 'private' | 'publish' | string;
+  publish_domain: string;
+  updated_at: number;
+}
+
+export interface AiModelView {
+  id: string;
+  priority: number;
+  display_name: string;
+  provider_name: string;
+  route_mode: '9router_go' | 'direct_openai' | string;
+  base_url: string;
+  model_id: string;
+  api_key_set: boolean;
+  tier: string;
+  daily_token_cap: number;
+  monthly_token_cap: number;
+  enabled: boolean;
+  cooldown_until: number;
+  cooldown_active: boolean;
+  last_error: string;
+  daily_used_tokens: number;
+  monthly_used_tokens: number;
+  daily_pct: number;
+  monthly_pct: number;
+  guard_status: string;
+}
+
+export interface TokenUsagePerModel {
+  model_id: string;
+  provider_name: string;
+  daily_prompt: number;
+  daily_completion: number;
+  daily_total: number;
+  daily_requests: number;
+  monthly_prompt: number;
+  monthly_completion: number;
+  monthly_total: number;
+  monthly_requests: number;
+  blocked_events_today: number;
+}
+
+export interface TokenUsageSummary {
+  usage_date: string;
+  usage_month: string;
+  today_prompt_tokens: number;
+  today_completion_tokens: number;
+  today_total_tokens: number;
+  today_requests: number;
+  month_prompt_tokens: number;
+  month_completion_tokens: number;
+  month_total_tokens: number;
+  month_requests: number;
+  blocked_events_today: number;
+  per_model: TokenUsagePerModel[];
+}
+
+export interface BridgeAppConfig {
+  slug: string;
+  display_name: string;
+  app_type: string;
+  local_url: string;
+  enabled: boolean;
+  aliases: string;
+}
+
+export interface AiAdminOverview {
+  settings: AiSettingsView;
+  models: AiModelView[];
+  usage_summary: TokenUsageSummary | null;
+  bridge_apps: BridgeAppConfig[];
+  router_health: {
+    endpoint: string;
+    service_active: boolean;
+    reachable: boolean;
+  };
+}
+
+export interface MedicalKbItem {
+  id: number;
+  title: string;
+  keywords: string;
+  content: string;
+  source_domain: string;
+  is_red_flag: boolean;
+  updated_at: number;
+}
+
+export interface MedicalWhitelistItem {
+  domain: string;
+  label: string;
+  enabled: boolean;
+}
+
+export interface ServerAccessStatus {
+  server_access_mode: 'private' | 'publish' | string;
+  publish_domain: string;
+  reverse_proxy: ReverseProxyConfig;
+  tailscale_ip?: string | null;
+  tailscale_dns?: string | null;
+  detected_tools: {
+    tailscale: boolean;
+    cloudflared: boolean;
+    caddy: boolean;
+    nginx: boolean;
+  };
+}
+
+export interface SmartDepItem {
+  name: string;
+  category: string;
+  required: boolean;
+  installed: boolean;
+  version?: string | null;
+  purpose: string;
+  estimated_size_mb: number;
+  can_install: boolean;
+  service_active?: boolean | null;
+}
+
+export interface DependencyScanReport {
+  arch: string;
+  can_mutate: boolean;
+  mode: string;
+  items: SmartDepItem[];
+  installed_count: number;
+  missing_count: number;
+  total_missing_mb: number;
+}

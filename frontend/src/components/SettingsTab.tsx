@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import {
   AppConfig,
+  JobEvent,
   MastermindConnectionStatus,
   ReverseProxyConfig,
   SystemCapsule,
@@ -26,6 +27,7 @@ import {
 } from '../types';
 import { buildSslipDomain, generateCaddyfile, generateNginxConfig } from '../utils/proxyConfigGen';
 import { normalizeTargetUrl, resolveAppUrl } from '../utils/urlResolver';
+import { AdminAiSettings } from './AdminAiSettings';
 import { AppLogo } from './AppLogo';
 
 interface SettingsTabProps {
@@ -34,6 +36,7 @@ interface SettingsTabProps {
   systemInfo: SystemInfo | null;
   mastermindStatus?: MastermindConnectionStatus | null;
   adminToken: string | null;
+  jobLogs?: JobEvent[];
   isAdmin: boolean;
   userName: string;
   avatarUrl: string;
@@ -111,6 +114,7 @@ export function SettingsTab({
   systemInfo,
   mastermindStatus,
   adminToken,
+  jobLogs = [],
   isAdmin,
   userName,
   avatarUrl,
@@ -1516,6 +1520,13 @@ export function SettingsTab({
                 Simpan 3 Pertanyaan
               </button>
             </div>
+
+            <AdminAiSettings
+              adminToken={adminToken}
+              jobLogs={jobLogs}
+              onReloadAll={onReloadAll}
+              onNotify={flash}
+            />
 
             {/* Collapsible YAML Editor */}
             <div className="pt-sm border-t border-light-outline-variant dark:border-dark-outline-variant">

@@ -2,11 +2,19 @@
 set -euo pipefail
 
 SKIP_APPS=0
+SKIP_9ROUTER=0
 NON_INTERACTIVE=0
+DRY_RUN=0
+CHECK_DEPS_ONLY=0
+UPDATE_MODE=0
 for arg in "$@"; do
   case "$arg" in
     --skip-apps) SKIP_APPS=1 ;;
+    --skip-9router) SKIP_9ROUTER=1 ;;
     --non-interactive) NON_INTERACTIVE=1 ;;
+    --dry-run) DRY_RUN=1 ;;
+    --check-deps) CHECK_DEPS_ONLY=1 ;;
+    --update) UPDATE_MODE=1 ;;
   esac
 done
 
@@ -14,10 +22,14 @@ ARCH_RAW=$(uname -m)
 case "$ARCH_RAW" in
   aarch64|arm64)
     BIN_NAME="bumiayu-hall-linux-arm64"
+    ROUTER_ASSET="9router-go-linux-arm64"
+    ROUTER_MB="53.2"
     HOST_ARCH="linux-arm64"
     ;;
   x86_64|amd64)
     BIN_NAME="bumiayu-hall-linux-amd64"
+    ROUTER_ASSET="9router-go-linux-amd64"
+    ROUTER_MB="57.1"
     HOST_ARCH="linux-amd64"
     ;;
   *)
@@ -26,31 +38,172 @@ case "$ARCH_RAW" in
     ;;
 esac
 
-echo "================================================"
-echo "  Bumiayu Hall v2 : Installer & App Manager CLI"
-echo "================================================"
+echo "============================================================"
+echo "  Bumiayu Hall v2.2.00 : Smart Installer & Updater (apt)"
+echo "============================================================"
 echo "Arsitektur terdeteksi: $HOST_ARCH"
+if [ "$DRY_RUN" -eq 1 ]; then
+  echo "Mode: DRY-RUN (simulasi penuh, tidak mengubah sistem)"
+fi
 
-echo "[1/4] Menghentikan service lama dan mengunduh $BIN_NAME..."
+MISSING_APT=""
+MISSING_ROUTER=0
+TOTAL_MB="0.0"
+
+add_mb() {
+  local a="$1"
+  local b="$2"
+  awk -v x="$a" -v y="$b" 'BEGIN { printf "%.1f", x + y }'
+}
+
+check_pkg_line() {
+  local name="$1"
+  local role="$2"
+  local mb="$3"
+  local bin_check="$4"
+  local ver=""
+  if command -v "$bin_check" >/dev/null 2>&1 || [ -x "$bin_check" ]; then
+    echo "  [TERPASANG] ${name}  (${role})"
+    return 0
+  else
+    echo "  [KURANG]    ${name}  ~${mb} MB  (${role})"
+    return 1
+  fi
+}
+
+echo ""
+echo "Memindai kebutuhan paket sistem (gaya apt)..."
+check_pkg_line "sqlite3" "Inspeksi CLI database hall.db" "1.2" "sqlite3" || { MISSING_APT="$MISSING_APT sqlite3"; TOTAL_MB=$(add_mb "$TOTAL_MB" "1.2"); }
+check_pkg_line "curl" "Pengunduh rilis & health-check" "0.8" "curl" || { MISSING_APT="$MISSING_APT curl"; TOTAL_MB=$(add_mb "$TOTAL_MB" "0.8"); }
+check_pkg_line "git" "Utilitas repositori opsional" "6.5" "git" || { MISSING_APT="$MISSING_APT git"; TOTAL_MB=$(add_mb "$TOTAL_MB" "6.5"); }
+if [ "$SKIP_9ROUTER" -eq 0 ]; then
+  if [ -x /usr/local/bin/9router-go ] || command -v 9router-go >/dev/null 2>&1; then
+    echo "  [TERPASANG] 9router-go  (Router AI lokal port 20130, ~42 MB RAM)"
+  else
+    echo "  [KURANG]    9router-go  ~${ROUTER_MB} MB  (Router AI lokal Go, port 20130)"
+    MISSING_ROUTER=1
+    TOTAL_MB=$(add_mb "$TOTAL_MB" "$ROUTER_MB")
+  fi
+fi
+check_pkg_line "tailscale" "Akses server Privat VPN (opsional)" "25.0" "tailscale" || true
+check_pkg_line "cloudflared" "Tunnel domain Publish (opsional)" "32.0" "cloudflared" || true
+
+echo ""
+echo "Ringkasan rencana:"
+echo "  - Biner utama Bumiayu Hall v2.2.00 (${BIN_NAME}, batas < 50 MB)"
+echo "  - Wrapper TUI SSH: /usr/local/bin/bumiayu-hall-tui"
+if [ -n "$MISSING_APT" ]; then
+  echo "  - Paket apt akan dipasang:${MISSING_APT}"
+fi
+if [ "$MISSING_ROUTER" -eq 1 ]; then
+  echo "  - Engine AI akan dipasang: 9router-go (${ROUTER_ASSET}, service bumiayu-9router.service)"
+fi
+echo "  - Estimasi unduhan dependensi baru: ~${TOTAL_MB} MB"
+echo "  - Data lama (config.yaml, secrets.json, hall.db, /var/lib/*) TIDAK akan dihapus."
+
+if [ "$CHECK_DEPS_ONLY" -eq 1 ] || [ "$DRY_RUN" -eq 1 ]; then
+  echo ""
+  MODE_LABEL="dry-run"
+  if [ "$CHECK_DEPS_ONLY" -eq 1 ] && [ "$DRY_RUN" -eq 0 ]; then
+    MODE_LABEL="check-deps"
+  fi
+  echo "Selesai (${MODE_LABEL}). Tidak ada perubahan dilakukan pada sistem."
+  exit 0
+fi
+
+if [ "$NON_INTERACTIVE" -eq 0 ] && [ -e /dev/tty ]; then
+  printf "Lanjutkan instalasi/pembaruan ini? [Y/n]: " > /dev/tty
+  read -r answer < /dev/tty || answer="y"
+  case "${answer:-y}" in
+    n|N|no|NO)
+      echo "Instalasi dibatalkan oleh pengguna."
+      exit 0
+      ;;
+  esac
+fi
+
+if [ -n "$MISSING_APT" ] && command -v apt-get >/dev/null 2>&1; then
+  echo ""
+  echo "[0/4] Memasang paket sistem yang kurang:${MISSING_APT}..."
+  sudo apt-get update -qq
+  # shellcheck disable=SC2086
+  sudo apt-get install -y --no-install-recommends $MISSING_APT
+fi
+
+echo ""
+echo "[1/4] Mengunduh ${BIN_NAME} (batas rilis < 50 MB)..."
 sudo systemctl stop bumiayu-hall 2>/dev/null || true
 if [ -f /usr/local/bin/bumiayu-hall ]; then
   sudo cp /usr/local/bin/bumiayu-hall /usr/local/bin/bumiayu-hall.bak
 fi
-sudo curl -fsSL "https://github.com/faisalfa123/bumiayu-hall/releases/latest/download/$BIN_NAME" -o /usr/local/bin/bumiayu-hall.tmp
+sudo curl -# -fSL "https://github.com/faisalfa123/bumiayu-hall/releases/latest/download/$BIN_NAME" -o /usr/local/bin/bumiayu-hall.tmp
 sudo chmod +x /usr/local/bin/bumiayu-hall.tmp
 sudo mv /usr/local/bin/bumiayu-hall.tmp /usr/local/bin/bumiayu-hall
-sudo mkdir -p /etc/bumiayu-hall /opt/bumiayu-apps /etc/bumiayu-apps
+sudo mkdir -p /etc/bumiayu-hall /opt/bumiayu-apps /etc/bumiayu-apps /var/lib/9router
 
+# Wrapper Terminal TUI sinkron dengan hall.db
+sudo tee /usr/local/bin/bumiayu-hall-tui >/dev/null <<'EOF'
+#!/usr/bin/env bash
+exec /usr/local/bin/bumiayu-hall tui --db /etc/bumiayu-hall/hall.db "$@"
+EOF
+sudo chmod 755 /usr/local/bin/bumiayu-hall-tui
+
+if [ "$SKIP_9ROUTER" -eq 0 ] && { [ "$MISSING_ROUTER" -eq 1 ] || [ "$UPDATE_MODE" -eq 1 ]; }; then
+  echo ""
+  echo "[1b/4] Memasang / memperbarui 9router-go (${ROUTER_ASSET})..."
+  sudo curl -# -fSL "https://github.com/luqman-v1/9router-go/releases/latest/download/${ROUTER_ASSET}" -o /usr/local/bin/9router-go.tmp
+  ROUTER_CS=$(curl -fsSL "https://github.com/luqman-v1/9router-go/releases/latest/download/SHA256SUMS.txt" 2>/dev/null || true)
+  if [ -n "$ROUTER_CS" ] && command -v sha256sum >/dev/null 2>&1; then
+    EXP_SHA=$(echo "$ROUTER_CS" | grep -E "[[:space:]](\*|./)?${ROUTER_ASSET}$" | awk '{print tolower($1)}' | head -n1 || true)
+    ACT_SHA=$(sha256sum /usr/local/bin/9router-go.tmp | awk '{print tolower($1)}')
+    if [ -n "$EXP_SHA" ] && [ "$EXP_SHA" != "$ACT_SHA" ]; then
+      sudo rm -f /usr/local/bin/9router-go.tmp
+      echo "  -> Verifikasi SHA-256 9router-go GAGAL! Pemasangan 9router-go dibatalkan."
+      exit 1
+    fi
+    echo "  -> Verifikasi SHA-256 9router-go cocok."
+  fi
+  sudo systemctl stop bumiayu-9router.service 2>/dev/null || true
+  sudo chmod 755 /usr/local/bin/9router-go.tmp
+  sudo mv /usr/local/bin/9router-go.tmp /usr/local/bin/9router-go
+
+  sudo tee /etc/systemd/system/bumiayu-9router.service >/dev/null <<'EOF'
+[Unit]
+Description=9router-go Local AI Gateway (dikelola Bumiayu Hall v2.2)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/var/lib/9router
+Environment=PORT=20130
+Environment=HOST=127.0.0.1
+Environment=DATA_DIR=/var/lib/9router
+ExecStart=/usr/local/bin/9router-go
+Restart=always
+RestartSec=5s
+NoNewPrivileges=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now bumiayu-9router.service || true
+fi
+
+echo ""
 echo "[2/4] Konfigurasi Keamanan..."
 if [ ! -f /etc/bumiayu-hall/secrets.json ]; then
   if [ "$NON_INTERACTIVE" -eq 0 ] && command -v whiptail >/dev/null 2>&1 && [ -e /dev/tty ]; then
-    whiptail --title "Bumiayu Hall v2 Setup" --msgbox "Instalasi pertama terdeteksi.\n\nSandi default awal:\n- Admin: admin123\n- Root: root123\n\nSegera ubah sandi di tab Pengaturan -> Akses Administrator." 12 62 < /dev/tty > /dev/tty 2>&1 || true
+    whiptail --title "Bumiayu Hall v2.2 Setup" --msgbox "Instalasi pertama terdeteksi.\n\nSandi default awal:\n- Admin: admin123\n- Root: root123\n\nSegera ubah sandi di tab Pengaturan -> Akses Administrator.\nUntuk TUI SSH jalankan: bumiayu-hall-tui" 13 66 < /dev/tty > /dev/tty 2>&1 || true
   else
     echo "  -> Instalasi pertama: Default Admin = admin123 | Root = root123"
     echo "  -> Ubah sandi kapan saja di Pengaturan Admin."
+    echo "  -> TUI SSH tersedia lewat perintah: bumiayu-hall-tui"
   fi
 else
-  echo "  -> secrets.json ditemukan, sandi dan token lama dipertahankan."
+  echo "  -> secrets.json & hall.db dipertahankan tanpa perubahan."
 fi
 
 echo "[3/4] Mengaktifkan systemd service Bumiayu Hall..."
@@ -100,9 +253,9 @@ install_catalog_app() {
   echo ">>> Memasang / Memperbarui ${name} (${repo})..."
 
   local api_json
-  api_json=$(curl -fsSL -H "User-Agent: bumiayu-hall-installer/2.0.00" "https://api.github.com/repos/${repo}/releases/latest" 2>/dev/null || true)
+  api_json=$(curl -fsSL -H "User-Agent: bumiayu-hall-installer/2.2.00" "https://api.github.com/repos/${repo}/releases/latest" 2>/dev/null || true)
   if [ -z "$api_json" ]; then
-    api_json=$(curl -fsSL -H "User-Agent: bumiayu-hall-installer/2.0.00" "https://api.github.com/repos/${repo}/releases?per_page=1" 2>/dev/null || true)
+    api_json=$(curl -fsSL -H "User-Agent: bumiayu-hall-installer/2.2.00" "https://api.github.com/repos/${repo}/releases?per_page=1" 2>/dev/null || true)
   fi
   if [ -z "$api_json" ]; then
     echo "  -> Gagal membaca rilis GitHub untuk ${name}, dilewati."

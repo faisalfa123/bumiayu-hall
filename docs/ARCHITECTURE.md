@@ -1,8 +1,18 @@
 # Arsitektur Bumiayu Hall v2 (`docs/ARCHITECTURE.md`)
 
-Bumiayu Hall v2 berperan sebagai **Control Plane ringan** sekaligus **Wadah Kantor Keep-Alive** untuk ekosistem aplikasi self-hosted pada perangkat ARM64/AMD64 (Odroid C2, STB HG680P, server Linux rumah, atau lingkungan uji Windows/non-systemd).
+Bumiayu Hall v2 berperan sebagai **Control Plane ringan**, **Wadah Kantor Keep-Alive**, sekaligus **Gerbang Asisten AI Terjaga (Rp0)** untuk ekosistem aplikasi self-hosted pada perangkat ARM64/AMD64 (Amlogic S905X, Odroid C2, STB HG680P, server Linux rumah, atau lingkungan uji Windows/non-systemd).
 
-Binary utama tetap kecil karena tidak membundel binary aplikasi lain di dalamnya. Setiap aplikasi (**Senandung**, **Bugar**, **DompetMungil**, maupun aplikasi custom) dikelola melalui katalog manifest, dipasang sebagai unit `systemd` terpisah, dirutekan ulang lewat reverse proxy subdomain atau direct port, dan dapat dibuka di dalam wadah *iframe* persisten tanpa mematikan audio maupun koneksi WebSocket saat pengguna berpindah aplikasi.
+Binary utama tetap di bawah batas **50 MB** (profil rilis ramping dengan `lto = "thin"` dan `strip = true`) karena tidak membundel binary aplikasi lain maupun `9router-go` di dalamnya. Setiap aplikasi (**Senandung**, **Bugar**, **DompetMungil**, maupun aplikasi custom) dan layanan AI **`9router-go`** dikelola sebagai unit `systemd` terpisah, dirutekan ulang lewat reverse proxy subdomain atau direct port, dan dapat dibuka di dalam wadah *iframe* persisten tanpa mematikan audio maupun koneksi WebSocket saat pengguna berpindah aplikasi.
+
+## 0. Komponen Baru v2.2.00 (Asisten AI, SQLite Terpusat & Guardrail Rp0)
+
+- **SQLite Terpusat (`hall.db` + `hall.key`)**: Menggunakan `rusqlite` bundled (FTS5 aktif, mode WAL, izin berkas `0600`) dan enkripsi simetris lokal `ChaCha20Poly1305` untuk menyimpan API key AI terenkripsi. Konfigurasi ini dibaca/ditulis sinkron oleh Web UI Admin dan Terminal TUI (`bumiayu-hall tui` / `bumiayu-hall-tui`). Berkas lama `config.yaml` dan `secrets.json` tetap dipertahankan.
+- **Hybrid Routing & Hard Free-Only Guardrail (`src/ai_engine.rs`)**:
+  - Jalur utama mengarah ke `9router-go` lokal (`http://127.0.0.1:20130/v1`, unit `bumiayu-9router.service`, ~42 MB RAM), dengan opsi cadangan langsung ke provider gratis OpenAI-compatible bila admin mengisi API key.
+  - Constraint `CHECK (tier = 'free')` di SQLite ditambah pemeriksaan sebelum dispatch memblokir model berbayar.
+  - Pelacakan token harian dan bulanan (`ai_token_usage`), rate limit anonim per sesi, ambang auto-switch default `90%`, serta cooldown otomatis pada HTTP `429`/`402`/billing error. Bila seluruh model gratis habis, sistem berhenti dengan pesan ramah di Rp0.
+- **Zero-ID & RAG Medis (`src/privacy.rs`, `src/rag.rs`)**: Sensor lokal PII (`[USER]`, `[TELP_1]`, `[EMAIL_1]`, `[ID_1]`, `[ALAMAT_1]`) sebelum request keluar, detektor red-flag darurat lokal (119 / IGD), pencarian FTS5 lokal, dan pencarian web live yang tervalidasi ketat pada 6 domain whitelist (`kemkes.go.id`, `who.int`, `cdc.gov`, `nhs.uk`, `mayoclinic.org`, `medlineplus.gov`) dengan fallback otomatis ke FTS5 saat offline.
+- **Bridge Aplikasi Ephemeral (`src/bridge.rs`)**: Deteksi aplikasi lokal 0-token (auto-start via `/api/v2/apps/:slug/ensure-running`), ekstraksi draft `PENDING` lintas aplikasi, dan pengiriman ke API asli **Bugar** (`POST /api/sync`) maupun **DompetMungil** (`POST /api/v1/transactions`) hanya setelah konfirmasi pengguna. Kredensial Bugar/DompetMungil diminta sementara saat konfirmasi dan tidak pernah disimpan di server.
 
 ## 1. Skema Arsitektur Sistem
 
