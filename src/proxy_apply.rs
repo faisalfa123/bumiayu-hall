@@ -71,7 +71,16 @@ fn clean_upstream(target_url: &str) -> String {
     normalized
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn generate_caddyfile(cfg: &AppConfig, hall_port: u16) -> String {
+    generate_caddyfile_with_ai(cfg, hall_port, None)
+}
+
+pub fn generate_caddyfile_with_ai(
+    cfg: &AppConfig,
+    hall_port: u16,
+    ai_router_upstream: Option<(&str, u16)>,
+) -> String {
     let domain = clean_domain(&cfg.reverse_proxy.base_domain);
     let scheme = if cfg.reverse_proxy.scheme == "http" {
         "http"
@@ -90,8 +99,12 @@ pub fn generate_caddyfile(cfg: &AppConfig, hall_port: u16) -> String {
         "}".to_string(),
     ];
 
+    let mut has_router_tile = false;
     for tile in &cfg.tiles {
         let sub = sanitize_subdomain_slug(&tile.slug);
+        if sub == "9router" || sub == "9router-go" || sub == "9routerx" {
+            has_router_tile = true;
+        }
         let upstream = clean_upstream(&tile.target_url);
         blocks.push(String::new());
         blocks.push(format!("# {} ({})", tile.name, tile.category));
@@ -107,10 +120,37 @@ pub fn generate_caddyfile(cfg: &AppConfig, hall_port: u16) -> String {
         blocks.push("}".to_string());
     }
 
+    if let Some((sub, port)) = ai_router_upstream {
+        if !has_router_tile {
+            let safe_sub = sanitize_subdomain_slug(sub);
+            blocks.push(String::new());
+            blocks.push(format!("# AI Router Gateway ({})", safe_sub));
+            blocks.push(format!("{}{}.{} {{", prefix, safe_sub, domain));
+            blocks.push(format!("    reverse_proxy 127.0.0.1:{}", port));
+            blocks.push("    header {".to_string());
+            blocks.push("        -X-Frame-Options".to_string());
+            blocks.push(format!(
+                "        Content-Security-Policy \"frame-ancestors 'self' {}\"",
+                hall_origin
+            ));
+            blocks.push("    }".to_string());
+            blocks.push("}".to_string());
+        }
+    }
+
     blocks.join("\n")
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn generate_nginx_config(cfg: &AppConfig, hall_port: u16) -> String {
+    generate_nginx_config_with_ai(cfg, hall_port, None)
+}
+
+pub fn generate_nginx_config_with_ai(
+    cfg: &AppConfig,
+    hall_port: u16,
+    ai_router_upstream: Option<(&str, u16)>,
+) -> String {
     let domain = clean_domain(&cfg.reverse_proxy.base_domain);
     let scheme = if cfg.reverse_proxy.scheme == "http" {
         "http"
@@ -180,8 +220,12 @@ pub fn generate_nginx_config(cfg: &AppConfig, hall_port: u16) -> String {
         ),
     ];
 
+    let mut has_router_tile = false;
     for tile in &cfg.tiles {
         let sub = sanitize_subdomain_slug(&tile.slug);
+        if sub == "9router" || sub == "9router-go" || sub == "9routerx" {
+            has_router_tile = true;
+        }
         let upstream = clean_upstream(&tile.target_url);
         sections.push(String::new());
         sections.push(build_block(
@@ -190,6 +234,19 @@ pub fn generate_nginx_config(cfg: &AppConfig, hall_port: u16) -> String {
             &format!("{} ({})", tile.name, tile.category),
             true,
         ));
+    }
+
+    if let Some((sub, port)) = ai_router_upstream {
+        if !has_router_tile {
+            let safe_sub = sanitize_subdomain_slug(sub);
+            sections.push(String::new());
+            sections.push(build_block(
+                &format!("{}.{}", safe_sub, domain),
+                &format!("http://127.0.0.1:{}", port),
+                "AI Router Gateway",
+                true,
+            ));
+        }
     }
 
     sections.join("\n")
@@ -209,15 +266,25 @@ pub fn apply_and_reload_proxy(
     has_systemd: bool,
     is_root: bool,
 ) -> ProxyApplyResult {
+    apply_and_reload_proxy_with_ai(cfg, hall_port, has_systemd, is_root, None)
+}
+
+pub fn apply_and_reload_proxy_with_ai(
+    cfg: &AppConfig,
+    hall_port: u16,
+    has_systemd: bool,
+    is_root: bool,
+    ai_router_upstream: Option<(&str, u16)>,
+) -> ProxyApplyResult {
     let engine = if cfg.reverse_proxy.engine.eq_ignore_ascii_case("nginx") {
         "nginx"
     } else {
         "caddy"
     };
     let preview = if engine == "nginx" {
-        generate_nginx_config(cfg, hall_port)
+        generate_nginx_config_with_ai(cfg, hall_port, ai_router_upstream)
     } else {
-        generate_caddyfile(cfg, hall_port)
+        generate_caddyfile_with_ai(cfg, hall_port, ai_router_upstream)
     };
     let target_path = if cfg.reverse_proxy.config_path.trim().is_empty() {
         default_proxy_path(engine).to_string()

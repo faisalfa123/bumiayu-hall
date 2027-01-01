@@ -111,7 +111,7 @@ export function OfficeWorkspace({
           id="office-workspace-bar"
           role="region"
           aria-label={`Ruang kerja ${focusedSession.tile.name}`}
-          className="fixed top-0 inset-x-0 z-50 bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline dark:border-dark-outline pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
+          className="animate-ios-tab-enter fixed top-0 inset-x-0 z-50 bg-light-surface-container-low dark:bg-dark-surface-container-low border-b border-light-outline dark:border-dark-outline pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]"
         >
           <div className="w-full px-xs sm:px-sm py-xs min-h-[52px] flex items-center justify-between gap-xs">
             <div className="flex items-center gap-xs sm:gap-sm min-w-0">
@@ -132,7 +132,7 @@ export function OfficeWorkspace({
                     onClick={() => setShowStatusStrip((prev) => !prev)}
                     aria-expanded={showStatusStrip}
                     aria-label="Tampilkan ringkasan status server"
-                    className="inline-flex items-center gap-1 font-mono text-[11px] leading-4 text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-primary dark:hover:text-dark-primary truncate"
+                    className="ios-tap inline-flex items-center gap-1 min-h-[28px] font-mono text-[11px] leading-4 text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-primary dark:hover:text-dark-primary truncate"
                   >
                     <span
                       className={`w-2 h-2 rounded-full shrink-0 ${
@@ -166,7 +166,7 @@ export function OfficeWorkspace({
                         key={other.slug}
                         type="button"
                         onClick={() => onFocusSession(other.slug)}
-                        className="min-h-[44px] px-sm rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface hover:border-light-primary dark:hover:border-dark-primary"
+                        className="ios-tap min-h-[44px] px-sm rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface hover:border-light-primary dark:hover:border-dark-primary"
                       >
                         {other.tile.name}
                       </button>
@@ -180,7 +180,7 @@ export function OfficeWorkspace({
                   onClick={() => setShowManualInfo((prev) => !prev)}
                   aria-label="Info bantuan Mode Kantor"
                   aria-expanded={showManualInfo}
-                  className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-primary dark:hover:text-dark-primary"
+                  className="ios-tap inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-primary dark:hover:text-dark-primary"
                 >
                   <Info className="w-4 h-4" aria-hidden="true" />
                 </button>
@@ -190,7 +190,7 @@ export function OfficeWorkspace({
                 type="button"
                 onClick={() => setBarCollapsed(true)}
                 aria-label="Sembunyikan bar ruang kerja (mode layar penuh)"
-                className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface hover:border-light-primary dark:hover:border-dark-primary"
+                className="ios-tap inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface hover:border-light-primary dark:hover:border-dark-primary"
               >
                 <ChevronUp className="w-4 h-4" aria-hidden="true" />
               </button>
@@ -199,7 +199,7 @@ export function OfficeWorkspace({
                 type="button"
                 onClick={onMinimize}
                 aria-label="Minimize ke Bumiayu Hall"
-                className="inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] px-sm sm:px-md rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-95"
+                className="ios-tap inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] px-sm sm:px-md rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm hover:opacity-95"
               >
                 <Minimize2 className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span className="hidden sm:inline">Minimize</span>
@@ -210,7 +210,7 @@ export function OfficeWorkspace({
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label={`Buka ${focusedSession.tile.name} di tab baru`}
-                className="inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] px-sm rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface hover:border-light-primary dark:hover:border-dark-primary"
+                className="ios-tap inline-flex items-center justify-center gap-1.5 min-w-[44px] min-h-[44px] px-sm rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface hover:border-light-primary dark:hover:border-dark-primary"
               >
                 <ExternalLink className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span className="hidden md:inline">Tab Baru</span>
@@ -220,7 +220,7 @@ export function OfficeWorkspace({
                 type="button"
                 onClick={() => onCloseSession(focusedSession.slug)}
                 aria-label={`Tutup ${focusedSession.tile.name}`}
-                className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface hover:text-light-danger dark:hover:text-dark-danger hover:border-light-danger dark:hover:border-dark-danger"
+                className="ios-tap inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface hover:text-light-danger dark:hover:text-dark-danger hover:border-light-danger dark:hover:border-dark-danger"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
@@ -228,7 +228,7 @@ export function OfficeWorkspace({
           </div>
 
           {showStatusStrip && (
-            <div className="px-md py-xs bg-light-surface dark:bg-dark-surface border-t border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-sm">
+            <div className="animate-ios-tab-enter px-md py-xs bg-light-surface dark:bg-dark-surface border-t border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-sm">
               <p className="font-mono text-[11px] leading-4 text-light-on-surface dark:text-dark-on-surface tabular-nums">
                 {miniStatusText}
               </p>
@@ -236,9 +236,9 @@ export function OfficeWorkspace({
                 type="button"
                 onClick={() => setShowStatusStrip(false)}
                 aria-label="Tutup ringkasan status server"
-                className="shrink-0 inline-flex items-center justify-center min-w-[36px] min-h-[36px] rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                className="ios-tap shrink-0 inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
               >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
           )}
@@ -256,7 +256,7 @@ export function OfficeWorkspace({
                 href={focusedSession.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 min-h-[44px] px-md rounded-sm bg-light-tertiary text-light-on-tertiary dark:bg-dark-tertiary dark:text-dark-on-tertiary font-label text-label-sm"
+                className="ios-tap inline-flex items-center gap-1.5 min-h-[44px] px-md rounded-sm bg-light-tertiary text-light-on-tertiary dark:bg-dark-tertiary dark:text-dark-on-tertiary font-label text-label-sm"
               >
                 <ExternalLink className="w-4 h-4" aria-hidden="true" />
                 <span>Tab Baru</span>
@@ -276,7 +276,7 @@ export function OfficeWorkspace({
                   onDismissHintForever();
                 }}
                 aria-label="Tutup bantuan ruang kerja secara permanen"
-                className="shrink-0 inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                className="ios-tap shrink-0 inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
@@ -295,7 +295,7 @@ export function OfficeWorkspace({
             top: 'calc(env(safe-area-inset-top) + 8px)',
             right: 'calc(env(safe-area-inset-right) + 8px)',
           }}
-          className="fixed z-50 inline-flex items-center gap-1 min-h-[44px] px-md rounded-pill bg-light-surface/90 dark:bg-dark-surface/90 border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface font-label text-label-sm cel-card"
+          className="animate-ios-modal-in ios-tap fixed z-50 inline-flex items-center gap-1 min-h-[44px] px-md rounded-pill bg-light-surface/90 dark:bg-dark-surface/90 border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface font-label text-label-sm cel-card"
         >
           <span
             className={`w-2 h-2 rounded-full shrink-0 ${
@@ -323,7 +323,7 @@ export function OfficeWorkspace({
             }
             className={
               isFocused
-                ? 'fixed inset-x-0 bottom-0 z-40 bg-light-surface dark:bg-dark-surface'
+                ? 'animate-ios-workspace-in fixed inset-x-0 bottom-0 z-40 bg-light-surface dark:bg-dark-surface'
                 : 'fixed -left-[9999px] top-0 w-[360px] h-[640px] overflow-hidden invisible pointer-events-none'
             }
           >

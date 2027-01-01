@@ -3,11 +3,11 @@
 Dokumen ini menjadi acuan identitas visual dan aksesibilitas untuk antarmuka Bumiayu Hall v2.
 
 ## Design Read & Dials
-> Reading this as: self-hosted home-server workspace and app manager for personal/family SBC users, in a cel-shaded Botanical Anime dual-mode (daylight sage / night forest) style, dial **ENERGY 2 / RHYTHM 2 / MOTION 1**.
+> Reading this as: self-hosted home-server workspace and app manager for personal/family SBC users, in a cel-shaded Botanical Anime dual-mode (daylight sage / night forest) style, dial **ENERGY 2 / RHYTHM 2 / MOTION 2**.
 
 - **ENERGY 2 (Balanced):** Ramah dan berkarakter melalui ilustrasi ruang kerja siang/malam dan kartu berpinggir tegas (`cel-card`), tanpa ornamentasi berlebihan.
 - **RHYTHM 2 (Balanced):** Komposisi tiap tab berbeda mengikuti tugas utamanya (Home fokus peluncuran cepat dan telemetri ringkas, Katalog fokus daftar manajemen paket dan progres, Performa fokus grafik dan topologi rute, Pengaturan fokus konfigurasi bertahap).
-- **MOTION 1 (Calm):** Transisi hanya merespons aksi pengguna (tekan tombol, pindah tab, minimize/restore ruang kerja, putaran ikon refresh sekali saat diklik). Tidak ada animasi loop tanpa henti.
+- **MOTION 2 (iOS Spring):** Transisi terarah dan mulus merespons aksi pengguna menggunakan kurva `cubic-bezier(0.32, 0.72, 0, 1)` (buka dan tutup `ChatOverlay`, perpindahan tab/sub-tab, masuk ruang kerja `OfficeWorkspace`, munculnya `ActiveAppsDock`, dialog, dan tekan `.ios-tap`). Tidak ada animasi loop tanpa henti, dan seluruh gerak dimatikan otomatis pada `prefers-reduced-motion` serta `lite-mode`.
 
 ## Palet Warna (Dual-Mode)
 
@@ -100,3 +100,15 @@ Catatan penting: `#10B981` dan `#F59E0B` hanya mencapai 2.41:1 dan 2.04:1 di ata
 - Wrapper utama (`App.tsx`) dan bar Mode Kantor (`OfficeWorkspace.tsx`) wajib memberi padding `env(safe-area-inset-top)`, `env(safe-area-inset-left)`, dan `env(safe-area-inset-right)` agar tidak menabrak notch, Dynamic Island, maupun indikator jam/baterai iOS.
 - Posisi `<iframe>` di Mode Kantor dihitung dinamis memakai `ResizeObserver` terhadap tinggi asli `#office-workspace-bar` (bukan nilai piksel hardcode). Saat mode layar penuh aktif, tombol pil `Hall` diletakkan di pojok kanan-atas di bawah `safe-area-inset-top`.
 - `AlertBanner` memakai warna `tertiary` (`#874800` / `#FFB77D`) untuk peringatan dan `danger` (`#B3261E` / `#FFB4AB`) untuk kondisi kritis, selalu berpasangan dengan ikon `AlertTriangle` dan tombol tutup `44px`.
+
+## Standar Chat AI White-Label & Sub-menu Admin (v2.2.00)
+- `ChatOverlay` menggunakan permukaan solid (`light-surface` / `dark-surface`) tanpa blur berlebih (R-10) dan transisi satu kali `animate-chat-enter` (240ms) saat dibuka dari kolom pencarian Home, dimatikan otomatis pada `prefers-reduced-motion` dan `lite-mode`.
+- Header chat bersifat white-label: hanya menampilkan judul `Asisten Bumiayu Hall`, titik status statis (tanpa pulse), status netral (`Siap` / `Batas Kuota` / `Belum Aktif`), dan indikator `Zero-ID`.
+- Kartu Verifikasi `Bugar` dan `DompetMungil` dipisah per aplikasi dengan target sentuh minimal `44px`, input kredensial sekali pakai hanya muncul ketika server tujuan meminta autentikasi, serta label dan fokus keyboard terlihat jelas di mode terang dan gelap.
+- Sub-menu Admin v2.2 (`Bridge & AI`, `Privasi & RAG`, `Akses Server`, `Update & Dependensi`) memakai navigasi tab pil `role="tablist"`, grafik batang token berbasis data SQLite nyata, dan palet warna sesuai token `DESIGN.md`.
+
+## Standar Animasi Halus Gaya iOS & Audit Tap Target (v2.2.01)
+- Seluruh perpindahan antarmuka memakai kurva pegas `cubic-bezier(0.32, 0.72, 0, 1)`: `animate-ios-sheet-in` (340ms) dan `animate-ios-sheet-out` (220ms) pada `ChatOverlay`, `animate-ios-tab-enter` (280ms) pada tab utama dan sub-tab Admin, `animate-ios-workspace-in` (340ms) pada `OfficeWorkspace`, `animate-ios-dock-in` (280ms) pada `ActiveAppsDock`, `animate-ios-modal-in` (280ms) pada dialog, serta kelas tekan taktil `.ios-tap` (`scale(0.97)`).
+- Seluruh animasi dan transisi `.ios-tap` otomatis dimatikan saat `prefers-reduced-motion: reduce` atau `html.lite-mode` aktif demi aksesibilitas dan efisiensi RAM perangkat ARM64.
+- Seluruh kontrol interaktif pada `SettingsTab` (termasuk pembungkus sentuh `ToggleSwitch`), `HomeTab`, `ChatOverlay`, dan `OfficeWorkspace` memakai batas minimal `44px` agar nyaman dioperasikan lewat layar sentuh HP.
+

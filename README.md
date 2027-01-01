@@ -2,14 +2,51 @@
 
 **Bumiayu Hall v2** adalah control plane ringan, manajer aplikasi mandiri, dan wadah **Kantor Keep-Alive** berbasis **Rust (Axum)** dan **React + TypeScript + Tailwind CSS**. Dirancang untuk perangkat ARM64 berdaya rendah seperti **Odroid C2** atau **STB HG680P (DietPi)**, serta tetap dapat berjalan aman di Linux non-systemd maupun Windows.
 
-Bumiayu Hall tidak membundel binary aplikasi lain ke dalam dirinya. Aplikasi resmi (**Senandung**, **Bugar**, dan **DompetMungil**) maupun aplikasi custom dipasang dari katalog manifest GitHub Releases ke `/opt/bumiayu-apps/<slug>`, dikelola sebagai service `systemd` terpisah, dirutekan ulang lewat reverse proxy subdomain atau direct port, dan dapat dijalankan berdampingan di wadah iframe persisten agar tetap hidup saat di-minimize.
+Bumiayu Hall tidak membundel binary aplikasi lain ke dalam dirinya. **11 aplikasi resmi** (**Senandung**, **Bugar**, **DompetMungil**, **FileBrowser**, **Memos**, **Homebox**, **Syncthing**, **Beszel Hub**, **Gotify**, **Fusion RSS**, dan **9router-go**) maupun aplikasi custom dipasang dari katalog manifest GitHub Releases ke `/opt/bumiayu-apps/<slug>`, dikelola sebagai service `systemd` terpisah, dirutekan ulang lewat reverse proxy subdomain atau direct port, dan dapat dijalankan berdampingan di wadah iframe persisten agar tetap hidup saat di-minimize.
 
 Untuk detail diagram sistem, flowchart instalasi/rollback, struktur direktori, dan kontrak API, baca [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Untuk standar visual, warna, dan aksesibilitas, baca [DESIGN.md](DESIGN.md).
 
-## Fitur Utama v2.0.00
+## Pembaruan v2.2.01 (Bugfix & Penyempurnaan)
+
+- **Opsi AI, Pilihan Engine & Akses Non-Lokal (`deploy/install.sh`, `bumiayu-hall init-ai`)**:
+  - Installer TUI kini menanyakan apakah Asisten Chat AI ingin diaktifkan. Bila dimatikan, kolom pencarian **Home** kembali berfungsi sebagai filter aplikasi lokal biasa.
+  - Pilihan engine mencakup `9router-go` (port `20130`), `9routerx` (port `20128`), atau `manual_openai` (Ollama, Groq, OpenRouter, Gemini).
+  - Pilihan mode akses jaringan untuk router AI dan aplikasi: `local` (`127.0.0.1`), `tailscale` (`0.0.0.0` / LAN / VPN), dan `publish` (subdomain `9router.<domain>` via Reverse Proxy).
+  - Flag CLI baru: `--no-ai`, `--ai-engine=<pilihan>`, `--bind-mode=<local|tailscale|publish>`, dan `--publish-domain=<domain>`.
+  - Panel **Panduan Setup Cepat**, tombol **Uji Koneksi Endpoint**, dan **Terapkan Binding & Restart Router** tersedia di **Pengaturan > Akses Administrator > Bridge & AI**.
+- **Ekspansi Katalog Resmi menjadi 11 Aplikasi**:
+  - Ditambahkan: **FileBrowser** (`:8082`), **Memos** (`:5230`), **Homebox** (`:7745`), **Syncthing** (`:8384`), **Beszel Hub** (`:8090`), **Gotify** (`:8086`), **Fusion RSS** (`:8085`), dan **9router-go** (`:20130`), mendukung ekstraksi arsip `.tar.gz`/`.zip`, pencocokan wildcard, dan substitusi `{BIND_HOST}`.
+- **Animasi Halus Gaya iOS (`MOTION 2`) & Perbaikan Bug**:
+  - Transisi pegas `cubic-bezier(0.32, 0.72, 0, 1)` pada buka/tutup `ChatOverlay`, perpindahan tab/sub-tab, masuk `OfficeWorkspace`, `ActiveAppsDock`, dialog, dan sentuhan `.ios-tap` (otomatis nonaktif pada `prefers-reduced-motion` dan `lite-mode`).
+  - Fallback monogram SVG HTTP `200` pada `GET /api/apps/:slug/icon` untuk menghilangkan error `404` pada aplikasi belum terpasang.
+  - Seluruh kontrol di `SettingsTab` memenuhi ukuran target sentuh minimal `44px`.
+
+## Fitur Utama v2.2.00
+
+1. **Search-to-Chat AI White-Label & Peluncur Instan 0-Token**
+   - Mengetuk kolom pencarian di **Home** membuka layar **Asisten Bumiayu Hall** dengan animasi halus slide-up. Pengguna biasa hanya melihat status netral (`Siap`) tanpa nama provider, model, atau router.
+   - Mengetik nama aplikasi terdaftar (`senandung`, `bugar`, `dompetmungil`) langsung menampilkan kartu aplikasi lokal (0 token AI), menyalakan layanan otomatis bila sedang mati, dan membukanya di `Kantor Keep-Alive`.
+   - Riwayat percakapan hanya disimpan sementara di `sessionStorage` browser (Zero-ID).
+2. **Bridge Lintas Aplikasi (Human-in-the-Loop)**
+   - Pesan aktivitas olahraga/kesehatan maupun pengeluaran otomatis diekstrak menjadi **Kartu Verifikasi** terpisah (`Bugar` dan `DompetMungil`) dengan tombol **Konfirmasi & Simpan** / **Batal**.
+   - Kredensial `Bugar` (PIN) dan `DompetMungil` (username/password) tidak disimpan di server dan diminta hanya saat konfirmasi simpan.
+3. **Engine AI `9router-go` Hybrid & Guardrail Nol Biaya (Rp0)**
+   - Menghubungkan ke `9router-go` lokal (`http://127.0.0.1:20130/v1`, dikelola via `bumiayu-9router.service`) atau `9routerx` (`20128`) dengan opsi fallback ke provider gratis OpenAI-compatible.
+   - **Hard Free-Only Lock** menolak model berbayar di konfigurasi, SQLite, dan sebelum request dikirim; otomatis beralih ke model gratis berikutnya saat mencapai ambang aman (`90%`), `429`, atau error billing.
+4. **Privasi Zero-ID & Konsultasi Kesehatan Terjaga**
+   - Sensor otomatis nama, telepon, email, NIK, dan alamat sebelum keluar ke layanan AI.
+   - SQLite FTS5 lokal + pencarian web ketat khusus 6 domain medis whitelist (`kemkes.go.id`, `who.int`, `cdc.gov`, `nhs.uk`, `mayoclinic.org`, `medlineplus.gov`) + detektor red-flag darurat (119 / IGD) + disclaimer edukasi medis.
+5. **Konfigurasi Ganda Sinkron (Web Admin & Terminal TUI)**
+   - Sub-menu Admin di tab **Pengaturan**: `Bridge & AI`, `Privasi & RAG`, `Akses Server` (Privat Tailscale vs Publish Domain), dan `Update & Dependensi` bergaya `apt`.
+   - Terminal TUI interaktif via perintah SSH `bumiayu-hall-tui` (atau `bumiayu-hall tui --db /etc/bumiayu-hall/hall.db`), sinkron penuh dengan `hall.db` (shortcut `c` toggle Chat AI, `b` siklus bind mode).
+6. **Smart Installer `apt`-style & Batas Biner 50 MB**
+   - `deploy/install.sh` memindai dependensi (`sqlite3`, `curl`, `git`, `9router-go`/`9routerx`, `tailscale`, `cloudflared`), menampilkan fungsi dan estimasi ukuran unduhan, lalu meminta konfirmasi `[Y/n]`. Mendukung `--dry-run`, `--check-deps`, `--update`, `--skip-9router`, `--skip-apps`, `--no-ai`, `--ai-engine=`, `--bind-mode=`, dan `--publish-domain=`.
+   - Batas ukuran biner utama dinaikkan dari 12 MB menjadi **50 MB**.
+
+## Fitur Inti v2.0.00 - v2.1.00
 
 1. **Katalog Hybrid & Standalone App Manager (Tab Katalog)**
-   - Katalog bawaan tertanam (`catalog.json`) berisi **Senandung** (port `8989`), **Bugar** (port `8080`, khusus ARM64), dan **DompetMungil** (port `1100`), ditambah sinkronisasi online dan form tambah aplikasi custom.
+   - Katalog bawaan tertanam (`catalog.json`) berisi **11 aplikasi resmi** (termasuk **Senandung** port `8989`, **Bugar** port `8080` khusus ARM64, dan **DompetMungil** port `1100`), ditambah sinkronisasi online dan form tambah aplikasi custom.
    - Mengelola instalasi, pembaruan, kontrol `start`/`stop`/`restart`, serta pencopotan langsung via `systemd`. Integrasi Mastermind v2 tetap tersedia sebagai opsi legacy di Pengaturan.
    - Mendeteksi instalasi lama (`senandung.service`, `bugar.service`, `dompetmungil.service`) tanpa menimpa data di `/var/lib/<slug>` maupun `/mnt/hdd1/<slug>`.
    - Menampilkan progres instalasi/update secara real-time via SSE (`event: job`), pemeriksaan dependensi opsional (`yt-dlp`, `ffmpeg`), serta fitur Cek & Self-Update Bumiayu Hall.
@@ -37,9 +74,9 @@ Untuk detail diagram sistem, flowchart instalasi/rollback, struktur direktori, d
 ## Skema Versi `A.B.CC`
 
 Sumber versi utama tercatat pada [VERSION](VERSION) dan disinkronkan dalam format SemVer di [Cargo.toml](Cargo.toml):
-- **`A` (Major / Stable):** Rilis stabil besar atau perubahan arsitektur (contoh: `1.0.00` arsip di branch `v1-stable`, `2.1.00` rilis saat ini).
-- **`B` (Beta / Feature):** Penambahan fitur dalam siklus rilis berjalan.
-- **`CC` (Canary / Bugfix):** Perbaikan bug cepat atau penyesuaian minor.
+- **`A` (Major / Stable):** Rilis stabil besar atau perubahan arsitektur (contoh: `1.0.00` arsip di branch `v1-stable`).
+- **`B` (Beta / Feature):** Penambahan fitur dalam siklus rilis berjalan (contoh: `2.2.00`).
+- **`CC` (Canary / Bugfix):** Perbaikan bug cepat atau penyesuaian minor (contoh: `2.2.01` rilis saat ini).
 
 ## Aturan Kontribusi & Dokumentasi Proyek
 

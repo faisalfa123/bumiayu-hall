@@ -78,7 +78,7 @@ export const AppTileCard = memo(function AppTileCard({
             aria-checked={isEnabled}
             aria-label={`Ubah status layanan ${tile.name}`}
             onClick={() => onToggleService(tile.slug, !isEnabled)}
-            className={`shrink-0 inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm border transition-colors duration-filter-switch ease-filter-switch ${
+            className={`ios-tap shrink-0 inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm border transition-colors duration-filter-switch ease-filter-switch ${
               isEnabled
                 ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary border-light-primary dark:border-dark-primary'
                 : 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-on-surface-variant dark:text-dark-on-surface-variant border-light-outline dark:border-dark-outline'
@@ -137,7 +137,7 @@ export const AppTileCard = memo(function AppTileCard({
         <button
           type="button"
           onClick={() => onOpenApp(tile)}
-          className="inline-flex items-center justify-center min-h-[44px] px-sm rounded-sm font-label text-label-sm text-light-primary dark:text-dark-primary hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors flex-1"
+          className="ios-tap inline-flex items-center justify-center min-h-[44px] px-sm rounded-sm font-label text-label-sm text-light-primary dark:text-dark-primary hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors flex-1"
         >
           {inOffice ? 'Lanjutkan' : effectiveMode === 'new_tab' ? 'Buka App' : 'Buka Kantor'}
         </button>
@@ -147,7 +147,7 @@ export const AppTileCard = memo(function AppTileCard({
           target="_blank"
           rel="noopener noreferrer"
           aria-label={`Buka ${tile.name} di tab baru`}
-          className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-primary dark:hover:text-dark-primary hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors shrink-0"
+          className="ios-tap inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-primary dark:hover:text-dark-primary hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors shrink-0"
         >
           <ExternalLink className="w-4 h-4" aria-hidden="true" />
         </a>

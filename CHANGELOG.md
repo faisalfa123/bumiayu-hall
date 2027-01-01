@@ -1,5 +1,48 @@
 # Changelog
 
+## [2.2.01] - 2027-01-01
+### Fixed & Added
+- **Opsi AI, Pilihan Engine, dan Akses Non-Lokal pada Installer TUI (`deploy/install.sh`, `src/main.rs`, `src/db.rs`, `src/deps.rs`, `src/tui.rs`)**:
+  - Menambahkan wizard interaktif (`whiptail` dan fallback teks) untuk memilih apakah fitur Asisten Chat AI diaktifkan atau tidak. Jika dinonaktifkan, kolom pencarian Home otomatis kembali menjadi filter aplikasi lokal biasa.
+  - Jika AI diaktifkan, tersedia pilihan engine: `9router-go` (auto-install port `20130`), `9routerx` (alternatif Go port `20128`), atau `manual_openai` (Ollama, Groq, OpenRouter, Gemini).
+  - Menambahkan 3 mode akses jaringan untuk router AI dan aplikasi: `local` (`127.0.0.1`), `tailscale` (`0.0.0.0` / LAN / VPN), dan `publish` (subdomain `9router.<domain>` melalui Reverse Proxy).
+  - Menambahkan flag CLI baru: `--no-ai`, `--ai-engine=`, `--bind-mode=`, dan `--publish-domain=`, serta subperintah `bumiayu-hall init-ai` untuk menyinkronkan pilihan installer langsung ke `hall.db` dan `config.yaml`.
+  - Menambahkan fungsi kontrol router sadar-engine (`is_router_unit_active_for_engine`, `control_router_service_for_engine`) pada `src/deps.rs` dan `src/v2_api.rs`, serta shortcut `c` (toggle Chat AI) dan `b` (siklus bind mode) di `src/tui.rs`.
+- **Panduan Setup Cepat, Uji Koneksi, & Binding di Web UI (`frontend/src/components/AdminAiSettings.tsx`, `src/v2_api.rs`, `src/proxy_apply.rs`, `frontend/src/utils/proxyConfigGen.ts`)**:
+  - Menambahkan toggle **Aktifkan Asisten Chat AI**, pemilih **Engine AI**, kontrol 3 mode akses jaringan + tombol **Terapkan Binding & Restart Router** (`POST /api/v2/admin/ai/apply-bind`), tombol **Uji Koneksi Endpoint** (`POST /api/v2/admin/ai/test-connection`), serta panel **Panduan Setup Cepat** dengan URL dashboard terhitung dan langkah penyiapan per engine.
+  - Memperbarui generator `Caddyfile` dan `nginx.conf` (backend dan frontend) agar menyertakan blok `9router.<domain>` secara otomatis saat mode publish aktif (melewati duplikasi jika tile `9router` sudah terdaftar).
+- **Ekspansi Katalog Resmi dari 3 menjadi 11 Aplikasi (`catalog.json`, `src/catalog.rs`, `src/manager.rs`, `deploy/install.sh`)**:
+  - Menambahkan 8 aplikasi self-hosted single-binary ARM64/AMD64 terverifikasi (tanpa Docker): **FileBrowser** (`:8082`), **Memos** (`:5230`), **Homebox** (`:7745`), **Syncthing** (`:8384`), **Beszel Hub** (`:8090`), **Gotify** (`:8086`), **Fusion RSS** (`:8085`), dan **9router-go** (`:20130`), melengkapi **Senandung**, **Bugar** (khusus ARM64), dan **DompetMungil**.
+  - Menambahkan pencocokan wildcard (`fnmatch` / `wildcard_match`), ekstraksi arsip `.tar.gz`/`.tgz` dan `.zip` (`archive_binary`), serta substitusi `{BIND_HOST}` pada manajer aplikasi backend maupun `deploy/install.sh`.
+  - Memperbarui menu checklist `deploy/install.sh` untuk menampilkan seluruh 11 aplikasi resmi.
+- **Animasi Halus Gaya iOS (`MOTION 2`) & Perbaikan Bug UI (`DESIGN.md`, `frontend/src/index.css`, `ChatOverlay.tsx`, `HomeTab.tsx`, `BottomNav.tsx`, `OfficeWorkspace.tsx`, `ActiveAppsDock.tsx`, `App.tsx`, `SettingsTab.tsx`, `AppTileCard.tsx`, `src/main.rs`)**:
+  - Menaikkan dial gerak ke `MOTION 2` dengan kurva pegas `cubic-bezier(0.32, 0.72, 0, 1)`: animasi buka dan tutup mulus pada `ChatOverlay` (`ios-sheet-in` / `ios-sheet-out`), transisi perpindahan tab dan sub-tab (`ios-tab-enter`), animasi buka `OfficeWorkspace` (`ios-workspace-in`), `ActiveAppsDock` (`ios-dock-in`), dialog (`ios-modal-in`), serta respons sentuh `.ios-tap` (otomatis dimatikan pada `prefers-reduced-motion` dan `lite-mode`).
+  - Memperbaiki error HTTP `404` pada `GET /api/apps/:slug/icon` dengan mengembalikan monogram SVG deterministik HTTP `200 image/svg+xml` saat ikon aplikasi belum terdaftar atau belum tersimpan di cache.
+  - Menaikkan seluruh target sentuh `< 44px` di `SettingsTab` (sakelar `ToggleSwitch`, tombol `Tambah`, `Sinkronkan Aplikasi`, `Muat Ulang Ikon`, hapus tile, `Caddy`/`Nginx`, `HTTPS`/`HTTP`, `Kunci Kembali`, `Buka Kunci`, `Lupa Sandi`, `Reset Sandi Admin`, `Test`/`Simpan Koneksi`, pilihan `Admin`/`Root`, simpan sandi/pertanyaan, toggle dan simpan YAML) serta tombol tutup mini-status `OfficeWorkspace` menjadi minimal `44px`.
+
+## [2.2.00] - 2026-12-31
+### Added & Changed
+- **Integrasi Asisten AI Hybrid (`9router-go`), Guardrail Rp0 & White-Label (`src/ai_engine.rs`, `src/db.rs`, `src/v2_api.rs`)**:
+  - Menambahkan database terpusat SQLite `hall.db` (WAL, izin `0600`, `rusqlite` bundled dengan FTS5) serta enkripsi simetris lokal `ChaCha20Poly1305` (`hall.key`) untuk menyimpan konfigurasi AI, model gratis, penggunaan token, kamus medis, dan draft `PENDING` secara sinkron antara Web UI Admin dan Terminal TUI. File `config.yaml` dan `secrets.json` lama tetap utuh.
+  - Mode routing **Hybrid**: memprioritaskan `9router-go` lokal (`http://127.0.0.1:20130/v1`) dengan dukungan fallback langsung ke provider OpenAI-compatible gratis bila admin mengisi API key.
+  - **Hard Free-Only Lock (Rp0)**: menolak model non-`free` di level validasi API, pre-dispatch, dan constraint `CHECK (tier = 'free')` SQLite.
+  - Pelacakan token harian/bulanan (`prompt_tokens`, `completion_tokens`, `total_tokens`), rate limit per sesi anonim, auto-switch di ambang aman default `90%`, serta cooldown dan fallback otomatis saat HTTP `429`, `402`, atau error billing. Jika semua kuota gratis penuh, panggilan dihentikan dengan pesan ramah tanpa biaya.
+  - Antarmuka pengguna biasa bersifat white-label penuh: hanya menampilkan status netral (`Siap`, `Batas Kuota`, atau `Belum Aktif`) tanpa membocorkan nama provider, model, atau router.
+- **Search-to-Chat AI, Peluncur 0-Token & Bridge Aplikasi Ephemeral (`src/bridge.rs`, `frontend/src/components/ChatOverlay.tsx`, `HomeTab.tsx`)**:
+  - Mengetuk kolom pencarian di **Home** membuka layar **Asisten Bumiayu Hall** dengan animasi halus `animate-chat-enter` (menghormati `prefers-reduced-motion` dan `lite-mode`).
+  - Mengetik nama aplikasi terdaftar (`senandung`, `bugar`, `dompetmungil`) dideteksi lokal (0 token AI) dan menampilkan kartu peluncur bergambar; mengetuknya menyalakan layanan otomatis bila mati (`POST /api/v2/apps/:slug/ensure-running`) lalu membukanya di `Kantor Keep-Alive`.
+  - Narasi kesehatan dan pengeluaran menghasilkan Kartu Verifikasi terpisah (`Bugar` dan `DompetMungil`) dengan tombol **Konfirmasi & Simpan** / **Batal**. Kredensial Bugar (PIN) dan DompetMungil (username/password) tidak disimpan di server dan hanya diminta sementara saat pengguna mengonfirmasi simpan.
+  - Riwayat percakapan disimpan sementara di `sessionStorage` browser saja (Zero-ID).
+- **Privasi Zero-ID, RAG Medis FTS5 & Pencarian Whitelist (`src/privacy.rs`, `src/rag.rs`)**:
+  - Sensor lokal sebelum panggilan keluar ke AI: email (`[EMAIL_1]`), telepon (`[TELP_1]`), NIK 16 digit (`[ID_1]`), alamat jalan (`[ALAMAT_1]`), dan nama (`[USER]`).
+  - Kamus kesehatan lokal SQLite FTS5 berisi 10 entri awal, detektor kata kunci darurat (*red flag*) lokal (119 / IGD), pencarian web live ketat khusus 6 domain whitelist (`kemkes.go.id`, `who.int`, `cdc.gov`, `nhs.uk`, `mayoclinic.org`, `medlineplus.gov`) dengan validasi host anti-spoof dan fallback otomatis ke FTS5 saat offline, serta disclaimer edukasi medis.
+- **Terminal TUI & Sub-menu Admin Sinkron (`src/tui.rs`, `frontend/src/components/AdminAiSettings.tsx`, `SettingsTab.tsx`)**:
+  - Menambahkan subperintah `bumiayu-hall tui` (`ratatui` + `crossterm`), `bumiayu-hall deps`, dan `bumiayu-hall status` (plus wrapper `/usr/local/bin/bumiayu-hall-tui`).
+  - Menambahkan 4 sub-menu Admin di dalam tab **Pengaturan** (`Bridge & AI`, `Privasi & RAG`, `Akses Server` Privat vs Publish tersinkron ke `reverse_proxy`, dan `Update & Dependensi` bergaya `apt`).
+- **Smart Installer `apt`-style & Batas Ukuran Biner 50 MB (`deploy/install.sh`, `Cargo.toml`, `.github/workflows/release.yml`)**:
+  - Menambahkan pemindaian dependensi otomatis, estimasi ukuran unduhan, konfirmasi `[Y/n]`, dukungan `--dry-run`, `--check-deps`, `--update`, `--skip-9router`, pemasangan `9router-go` terverifikasi SHA-256 ke `bumiayu-9router.service`, serta wrapper `bumiayu-hall-tui`.
+  - Menaikkan batas ukuran biner Bumiayu Hall dari 12 MB menjadi 50 MB (`MAX_BYTES=52428800`), mengaktifkan profil rilis hemat ukuran (`lto = "thin"`, `strip = true`), dan menambahkan `CC_aarch64_unknown_linux_gnu` di CI untuk cross-compile SQLite ARM64.
+
 ## [2.1.00] - 2026-12-26
 ### Fixed & Added
 - **Perbaikan Safe-Area iPhone PWA & Tinggi Bar Mode Kantor (`frontend/index.html`, `App.tsx`, `OfficeWorkspace.tsx`)**:

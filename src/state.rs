@@ -83,6 +83,8 @@ pub struct AppState {
     pub active_port: u16,
     pub version: String,
     pub http_client: Client,
+    pub hall_db: Arc<crate::db::HallDb>,
+    pub rate_limiter: Arc<crate::ai_engine::RateLimiter>,
 }
 
 impl AppState {

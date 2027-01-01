@@ -33,7 +33,7 @@ export function BottomNav({
         <div className="relative grid grid-cols-4 h-full">
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 left-0 w-1/4 rounded-icon bg-light-surface dark:bg-dark-surface border border-light-primary dark:border-dark-primary transition-transform duration-200 ease-out"
+            className="pointer-events-none absolute inset-y-0 left-0 w-1/4 rounded-icon bg-light-surface dark:bg-dark-surface border border-light-primary dark:border-dark-primary transition-transform duration-300 [transition-timing-function:cubic-bezier(0.32,0.72,0,1)] will-change-transform"
             style={{ transform: `translateX(${activeIdx * 100}%)` }}
           />
 
@@ -49,13 +49,17 @@ export function BottomNav({
                 aria-label={
                   showBadge ? `${label}, ${updatesCount} pembaruan tersedia` : label
                 }
-                className={`relative z-10 flex flex-col items-center justify-center gap-xs min-h-[48px] rounded-icon active:scale-[0.97] transition-[transform,colors] duration-press ease-press ${
+                className={`ios-tap relative z-10 flex flex-col items-center justify-center gap-xs min-h-[48px] rounded-icon ${
                   isActive
                     ? 'text-light-primary dark:text-dark-primary font-semibold'
                     : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'
                 }`}
               >
-                <span className="relative inline-flex">
+                <span
+                  className={`relative inline-flex transition-transform duration-300 [transition-timing-function:cubic-bezier(0.32,0.72,0,1)] ${
+                    isActive ? 'scale-105' : 'scale-100'
+                  }`}
+                >
                   <Icon
                     className="w-[21px] h-[21px]"
                     strokeWidth={isActive ? 2.3 : 1.9}

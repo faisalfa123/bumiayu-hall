@@ -22,7 +22,7 @@ export function ActiveAppsDock({
     <aside
       id="active-apps-dock"
       aria-label="Aplikasi berjalan di latar belakang"
-      className="fixed bottom-[calc(64px+env(safe-area-inset-bottom))] inset-x-0 z-30 border-t border-light-outline dark:border-dark-outline bg-light-surface-container dark:bg-dark-surface-container"
+      className="animate-ios-dock-in fixed bottom-[calc(64px+env(safe-area-inset-bottom))] inset-x-0 z-30 border-t border-light-outline dark:border-dark-outline bg-light-surface-container dark:bg-dark-surface-container"
     >
       <div className="max-w-md md:max-w-2xl lg:max-w-4xl mx-auto px-sm py-xs flex items-center gap-sm overflow-x-auto scrollbar-none">
         <div className="shrink-0 flex items-center gap-1.5 pr-xs border-r border-light-outline-variant dark:border-dark-outline-variant">
@@ -45,7 +45,7 @@ export function ActiveAppsDock({
                 type="button"
                 onClick={() => onRestore(session.slug)}
                 aria-label={`Buka kembali ${session.tile.name}`}
-                className="inline-flex items-center gap-1.5 min-h-[44px] pl-md pr-sm font-label text-label-sm text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-press"
+                className="ios-tap inline-flex items-center gap-1.5 min-h-[44px] pl-md pr-sm font-label text-label-sm text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high"
               >
                 <span
                   className="w-2 h-2 rounded-full bg-light-primary dark:bg-status-live shrink-0"
@@ -57,7 +57,7 @@ export function ActiveAppsDock({
                 type="button"
                 onClick={() => onClose(session.slug)}
                 aria-label={`Tutup ${session.tile.name}`}
-                className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] border-l border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-danger dark:hover:text-dark-danger hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high transition-colors duration-press"
+                className="ios-tap inline-flex items-center justify-center min-w-[44px] min-h-[44px] border-l border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-danger dark:hover:text-dark-danger hover:bg-light-surface-container-high dark:hover:bg-dark-surface-container-high"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>

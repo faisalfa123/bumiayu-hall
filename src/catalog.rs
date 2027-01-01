@@ -35,6 +35,8 @@ pub struct CatalogAppDef {
     #[serde(default)]
     pub checksum_asset: Option<String>,
     #[serde(default)]
+    pub archive_binary: Option<String>,
+    #[serde(default)]
     pub assets: CatalogAssets,
     #[serde(default)]
     pub args: Vec<String>,
@@ -316,9 +318,41 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
 fn build_github_client(timeout_secs: u64) -> Client {
     Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
-        .user_agent("bumiayu-hall/2.0.00")
+        .user_agent("bumiayu-hall/2.2.01")
         .build()
         .unwrap_or_else(|_| Client::new())
+}
+
+pub fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p_bytes = pattern.as_bytes();
+    let t_bytes = text.as_bytes();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_idx: Option<usize> = None;
+    let mut match_idx = 0usize;
+
+    while ti < t_bytes.len() {
+        if pi < p_bytes.len()
+            && (p_bytes[pi] == t_bytes[ti]
+                || p_bytes[pi].eq_ignore_ascii_case(&t_bytes[ti]))
+        {
+            pi += 1;
+            ti += 1;
+        } else if pi < p_bytes.len() && p_bytes[pi] == b'*' {
+            star_idx = Some(pi);
+            match_idx = ti;
+            pi += 1;
+        } else if let Some(si) = star_idx {
+            pi = si + 1;
+            match_idx += 1;
+            ti = match_idx;
+        } else {
+            return false;
+        }
+    }
+    while pi < p_bytes.len() && p_bytes[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p_bytes.len()
 }
 
 pub async fn fetch_remote_catalog(url: &str) -> Result<CatalogManifest, String> {
@@ -350,15 +384,29 @@ fn extract_release_snapshot(
 ) -> ReleaseSnapshot {
     let mut matched: Option<&GithubAsset> = None;
     for cand in candidates {
-        if let Some(found) = release.assets.iter().find(|a| a.name == *cand) {
+        if let Some(found) = release
+            .assets
+            .iter()
+            .find(|a| a.name == *cand || wildcard_match(cand, &a.name))
+        {
             matched = Some(found);
             break;
         }
     }
 
     let checksum_url = checksum_asset
-        .and_then(|cname| release.assets.iter().find(|a| a.name == cname))
-        .or_else(|| release.assets.iter().find(|a| a.name.eq_ignore_ascii_case("checksums.txt")))
+        .and_then(|cname| {
+            release
+                .assets
+                .iter()
+                .find(|a| a.name == cname || wildcard_match(cname, &a.name))
+        })
+        .or_else(|| {
+            release
+                .assets
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case("checksums.txt"))
+        })
         .map(|a| a.browser_download_url.clone());
 
     ReleaseSnapshot {
@@ -475,8 +523,32 @@ mod tests {
     fn test_embedded_catalog_contains_official_apps() {
         let cat = load_embedded_catalog();
         assert_eq!(cat.schema_version, 2);
+        assert_eq!(cat.apps.len(), 11);
         let slugs: Vec<&str> = cat.apps.iter().map(|a| a.slug.as_str()).collect();
-        assert_eq!(slugs, vec!["senandung", "bugar", "dompetmungil"]);
+        for required in [
+            "senandung",
+            "bugar",
+            "dompetmungil",
+            "filebrowser",
+            "memos",
+            "homebox",
+            "syncthing",
+            "beszel",
+            "gotify",
+            "fusion",
+            "9router-go",
+        ] {
+            assert!(slugs.contains(&required), "missing catalog app {required}");
+        }
+    }
+
+    #[test]
+    fn test_wildcard_match_release_assets() {
+        assert!(wildcard_match("memos_*_linux_arm64.tar.gz", "memos_26.11.3_linux_arm64.tar.gz"));
+        assert!(wildcard_match("syncthing-linux-arm64-*.tar.gz", "syncthing-linux-arm64-v2.2.0.tar.gz"));
+        assert!(wildcard_match("*checksums.txt", "filebrowser_2.63.23_checksums.txt"));
+        assert!(wildcard_match("sha256sum.txt*", "sha256sum.txt.asc"));
+        assert!(!wildcard_match("memos_*_linux_arm64.tar.gz", "memos_26.11.3_linux_amd64.tar.gz"));
     }
 
     #[test]
@@ -540,6 +612,7 @@ mod tests {
             default_port: 9001,
             color: "#076453".to_string(),
             checksum_asset: None,
+            archive_binary: None,
             assets: CatalogAssets {
                 linux_arm64: vec!["notes-arm64".to_string()],
                 linux_amd64: vec!["notes-amd64".to_string()],
@@ -553,7 +626,7 @@ mod tests {
             is_custom: true,
         }];
         let merged = merge_catalogs(&embedded, None, &custom);
-        assert_eq!(merged.len(), 4);
+        assert_eq!(merged.len(), 12);
         assert!(merged.iter().any(|a| a.slug == "notes" && a.is_custom));
     }
 }
