@@ -822,12 +822,13 @@ impl HallDb {
         server_access_mode: &str,
         publish_domain: &str,
     ) -> Result<AiSettingsRow, String> {
-        let url_clean = router_base_url.trim();
-        if url_clean.is_empty()
-            || (!url_clean.starts_with("http://") && !url_clean.starts_with("https://"))
+        let url_raw = router_base_url.trim();
+        if url_raw.is_empty()
+            || (!url_raw.starts_with("http://") && !url_raw.starts_with("https://"))
         {
             return Err("Alamat 9router-go harus diawali http:// atau https://.".to_string());
         }
+        let url_clean = crate::ai_engine::normalize_openai_base_url(url_raw);
         let mode_clean = match server_access_mode.trim().to_ascii_lowercase().as_str() {
             "publish" => "publish",
             _ => "private",
@@ -1049,7 +1050,9 @@ impl HallDb {
                  tier = 'free',
                  daily_token_cap = excluded.daily_token_cap,
                  monthly_token_cap = excluded.monthly_token_cap,
-                 enabled = excluded.enabled",
+                 enabled = excluded.enabled,
+                 cooldown_until = 0,
+                 last_error = ''",
             params![
                 id,
                 priority,
@@ -1104,6 +1107,16 @@ impl HallDb {
             params![cooldown_until, last_error, id],
         )
         .map_err(|e| format!("Gagal memperbarui cooldown model: {e}"))?;
+        Ok(())
+    }
+
+    pub fn clear_all_model_cooldowns(&self) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        conn.execute(
+            "UPDATE ai_models SET cooldown_until = 0, last_error = ''",
+            [],
+        )
+        .map_err(|e| format!("Gagal mereset cooldown model: {e}"))?;
         Ok(())
     }
 

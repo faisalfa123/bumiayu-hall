@@ -442,6 +442,12 @@ export interface AiAdminOverview {
     endpoint: string;
     service_active: boolean;
     reachable: boolean;
+    auth_ok?: boolean;
+    status_code?: number;
+    models_count?: number;
+    models_found?: string[];
+    combo_models?: string[];
+    message?: string;
   };
 }
 

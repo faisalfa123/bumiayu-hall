@@ -91,7 +91,166 @@ pub struct AiHttpReply {
     pub body: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct RouterProbeResult {
+    pub endpoint: String,
+    pub reachable: bool,
+    pub auth_ok: bool,
+    pub status_code: u16,
+    pub models: Vec<String>,
+    pub combo_models: Vec<String>,
+    pub message: String,
+}
+
+pub fn normalize_openai_base_url(raw: &str) -> String {
+    let mut url = raw.trim().trim_end_matches('/').to_string();
+    if let Some(stripped) = url.strip_suffix("/chat/completions") {
+        url = stripped.trim_end_matches('/').to_string();
+    } else if let Some(stripped) = url.strip_suffix("/models") {
+        url = stripped.trim_end_matches('/').to_string();
+    }
+    if let Some(pos) = url.find("://") {
+        let rest = &url[pos + 3..];
+        if !rest.is_empty() && !rest.contains('/') {
+            url.push_str("/v1");
+        }
+    }
+    url
+}
+
+fn summarize_http_error_body(body: &str) -> String {
+    let raw_msg = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .or_else(|| v.get("message"))
+                .or_else(|| v.get("error"))
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string())
+        })
+        .unwrap_or_else(|| body.to_string());
+    let collapsed = raw_msg.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for ch in collapsed.chars().take(160) {
+        out.push(ch);
+    }
+    if out.is_empty() {
+        "tidak ada detail respons".to_string()
+    } else {
+        out
+    }
+}
+
+pub async fn probe_router_models(
+    client: &Client,
+    router_base_url: &str,
+    bearer_key: Option<&str>,
+    timeout_ms: u64,
+) -> RouterProbeResult {
+    let base_norm = normalize_openai_base_url(router_base_url);
+    let ep = format!("{base_norm}/models");
+    let mut req = client
+        .get(&ep)
+        .timeout(Duration::from_millis(timeout_ms.max(200)));
+    if let Some(k) = bearer_key {
+        let kt = k.trim();
+        if !kt.is_empty() {
+            req = req.bearer_auth(kt);
+        }
+    }
+
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(_) => {
+            return RouterProbeResult {
+                endpoint: ep,
+                reachable: false,
+                auth_ok: false,
+                status_code: 0,
+                models: Vec::new(),
+                combo_models: Vec::new(),
+                message: "Endpoint belum terjangkau. Pastikan service engine AI sedang berjalan dan port sesuai.".to_string(),
+            };
+        }
+    };
+
+    let code = resp.status().as_u16();
+    let reachable = code < 500;
+    let auth_ok = (200..300).contains(&code);
+    let mut models = Vec::new();
+    let mut combo_models = Vec::new();
+
+    if auth_ok {
+        if let Ok(body) = resp.text().await {
+            if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
+                let arr_opt = parsed
+                    .get("data")
+                    .and_then(|v| v.as_array())
+                    .or_else(|| parsed.get("models").and_then(|v| v.as_array()));
+                if let Some(items) = arr_opt {
+                    for item in items {
+                        if models.len() >= 50 {
+                            break;
+                        }
+                        let id_opt = item
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty());
+                        if let Some(id) = id_opt {
+                            if !models.iter().any(|m: &String| m == id) {
+                                models.push(id.to_string());
+                            }
+                            let is_combo = item
+                                .get("owned_by")
+                                .and_then(|v| v.as_str())
+                                .map(|s| s.eq_ignore_ascii_case("combo"))
+                                .unwrap_or(false);
+                            if is_combo && !combo_models.iter().any(|m: &String| m == id) {
+                                combo_models.push(id.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let message = if auth_ok && !models.is_empty() {
+        format!(
+            "Terhubung. Ditemukan {} model siap pakai di gateway.",
+            models.len()
+        )
+    } else if auth_ok {
+        "Gateway aktif dan API key diterima, tetapi daftar /v1/models masih kosong. Hubungkan minimal 1 provider gratis di dashboard 9router.".to_string()
+    } else if code == 401 || code == 403 {
+        "Gateway aktif, tetapi API key ditolak (HTTP 401/403). Periksa API key dari dashboard 9router.".to_string()
+    } else {
+        format!(
+            "Gateway merespons HTTP {code}. Periksa alamat endpoint (harus berakhiran /v1) dan status service."
+        )
+    };
+
+    RouterProbeResult {
+        endpoint: ep,
+        reachable,
+        auth_ok,
+        status_code: code,
+        models,
+        combo_models,
+        message,
+    }
+}
+
 pub trait AiHttpTransport: Send + Sync {
+    fn fetch_models<'a>(
+        &'a self,
+        _base_url: &'a str,
+        _bearer_key: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, String>> + Send + 'a>> {
+        Box::pin(async move { Ok(Vec::new()) })
+    }
+
     fn post_chat<'a>(
         &'a self,
         endpoint: &'a str,
@@ -105,6 +264,31 @@ pub struct ReqwestAiTransport {
 }
 
 impl AiHttpTransport for ReqwestAiTransport {
+    fn fetch_models<'a>(
+        &'a self,
+        base_url: &'a str,
+        bearer_key: Option<&'a str>,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, String>> + Send + 'a>> {
+        Box::pin(async move {
+            let probe = probe_router_models(&self.client, base_url, bearer_key, 3000).await;
+            if !probe.reachable || !probe.auth_ok {
+                return Err(probe.message);
+            }
+            if probe.models.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut ordered: Vec<String> = Vec::new();
+            for id in probe.combo_models.into_iter().chain(probe.models.into_iter()) {
+                if !ordered.iter().any(|existing| existing == &id)
+                    && validate_free_model_entry("free", &id, "9router-go").is_ok()
+                {
+                    ordered.push(id);
+                }
+            }
+            Ok(ordered)
+        })
+    }
+
     fn post_chat<'a>(
         &'a self,
         endpoint: &'a str,
@@ -163,14 +347,15 @@ fn resolve_target_endpoint(
     router_key_plain: &str,
     db: &HallDb,
     hybrid_direct_fallback: bool,
-) -> Result<(String, Option<String>), &'static str> {
+) -> Result<(String, String, Option<String>), &'static str> {
     if model.route_mode == "9router_go" {
-        let base = if model.base_url.trim().is_empty() {
+        let base_raw = if model.base_url.trim().is_empty() {
             router_base_url.trim()
         } else {
             model.base_url.trim()
         };
-        let ep = format!("{}/chat/completions", base.trim_end_matches('/'));
+        let base_norm = normalize_openai_base_url(base_raw);
+        let ep = format!("{base_norm}/chat/completions");
         let key_opt = if !model.api_key_enc.trim().is_empty() {
             db.decrypt_secret(&model.api_key_enc).ok().filter(|s| !s.is_empty())
         } else if !router_key_plain.trim().is_empty() {
@@ -178,13 +363,13 @@ fn resolve_target_endpoint(
         } else {
             None
         };
-        Ok((ep, key_opt))
+        Ok((base_norm, ep, key_opt))
     } else if model.route_mode == "direct_openai" {
         if !hybrid_direct_fallback {
             return Err("direct_fallback_disabled");
         }
-        let base = model.base_url.trim();
-        if base.is_empty() {
+        let base_raw = model.base_url.trim();
+        if base_raw.is_empty() {
             return Err("missing_base_url");
         }
         let key_plain = db
@@ -194,8 +379,9 @@ fn resolve_target_endpoint(
         if key_plain.trim().is_empty() {
             return Err("missing_api_key");
         }
-        let ep = format!("{}/chat/completions", base.trim_end_matches('/'));
-        Ok((ep, Some(key_plain)))
+        let base_norm = normalize_openai_base_url(base_raw);
+        let ep = format!("{base_norm}/chat/completions");
+        Ok((base_norm, ep, Some(key_plain)))
     } else {
         Err("invalid_route_mode")
     }
@@ -289,7 +475,7 @@ pub async fn call_free_ai_with_guardrail<T: AiHttpTransport>(
         }
 
         // 4. Resolve endpoint & key
-        let (endpoint, bearer) = match resolve_target_endpoint(
+        let (base_norm, endpoint, bearer) = match resolve_target_endpoint(
             &model,
             &settings.router_base_url,
             &router_key_plain,
@@ -312,18 +498,58 @@ pub async fn call_free_ai_with_guardrail<T: AiHttpTransport>(
             }
         };
 
+        // 4b. Auto-resolve real model/combo id when 9router_go model is "free/auto"
+        let effective_model_id = if model.route_mode == "9router_go"
+            && model.model_id.trim().eq_ignore_ascii_case("free/auto")
+        {
+            match transport.fetch_models(&base_norm, bearer.as_deref()).await {
+                Ok(list) if !list.is_empty() => list[0].clone(),
+                Ok(_) => {
+                    let _ = db.set_model_cooldown(
+                        &model.id,
+                        now + 30,
+                        "Gateway aktif, tetapi belum ada provider/model terhubung di dashboard 9router (/v1/models kosong).",
+                    );
+                    let _ = db.record_token_usage(
+                        &model.id,
+                        &model.provider_name,
+                        0,
+                        0,
+                        0,
+                        "no_router_models",
+                    );
+                    continue;
+                }
+                Err(err_msg) => {
+                    let _ = db.set_model_cooldown(&model.id, now + 30, &err_msg);
+                    let _ = db.record_token_usage(
+                        &model.id,
+                        &model.provider_name,
+                        0,
+                        0,
+                        0,
+                        "network_error",
+                    );
+                    continue;
+                }
+            }
+        } else {
+            model.model_id.clone()
+        };
+
         let payload = json!({
-            "model": model.model_id,
+            "model": effective_model_id,
             "messages": messages,
             "temperature": 0.3,
-            "max_tokens": 550
+            "max_tokens": 550,
+            "stream": false
         });
 
         // 5. Dispatch
         let reply = match transport.post_chat(&endpoint, bearer.as_deref(), payload).await {
             Ok(r) => r,
             Err(err_msg) => {
-                let _ = db.set_model_cooldown(&model.id, now + 60, &err_msg);
+                let _ = db.set_model_cooldown(&model.id, now + 30, &err_msg);
                 let _ = db.record_token_usage(
                     &model.id,
                     &model.provider_name,
@@ -353,8 +579,9 @@ pub async fn call_free_ai_with_guardrail<T: AiHttpTransport>(
         }
 
         if reply.status < 200 || reply.status >= 300 {
-            let msg = format!("HTTP {} dari layanan upstream.", reply.status);
-            let _ = db.set_model_cooldown(&model.id, now + 120, &msg);
+            let detail = summarize_http_error_body(&reply.body);
+            let msg = format!("HTTP {}: {}", reply.status, detail);
+            let _ = db.set_model_cooldown(&model.id, now + 30, &msg);
             let _ = db.record_token_usage(&model.id, &model.provider_name, 0, 0, 0, "http_error");
             continue;
         }
@@ -364,7 +591,7 @@ pub async fn call_free_ai_with_guardrail<T: AiHttpTransport>(
             Err(_) => {
                 let _ = db.set_model_cooldown(
                     &model.id,
-                    now + 60,
+                    now + 30,
                     "Respons JSON AI tidak dapat dibaca.",
                 );
                 continue;
@@ -379,7 +606,7 @@ pub async fn call_free_ai_with_guardrail<T: AiHttpTransport>(
             .to_string();
 
         if content.is_empty() {
-            let _ = db.set_model_cooldown(&model.id, now + 60, "Respons AI kosong.");
+            let _ = db.set_model_cooldown(&model.id, now + 30, "Respons AI kosong.");
             continue;
         }
 
@@ -419,17 +646,11 @@ pub async fn call_free_ai_with_guardrail<T: AiHttpTransport>(
     }
 }
 
+#[allow(dead_code)]
 pub async fn probe_router_health(client: &Client, router_base_url: &str) -> bool {
-    let ep = format!("{}/models", router_base_url.trim_end_matches('/'));
-    match client
-        .get(&ep)
-        .timeout(Duration::from_secs(2))
-        .send()
+    probe_router_models(client, router_base_url, None, 2000)
         .await
-    {
-        Ok(resp) => resp.status().as_u16() < 500,
-        Err(_) => false,
-    }
+        .reachable
 }
 
 #[cfg(test)]
@@ -612,5 +833,33 @@ mod tests {
             _ => panic!("expected exhausted"),
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_normalize_openai_base_url() {
+        assert_eq!(
+            normalize_openai_base_url("http://127.0.0.1:20130"),
+            "http://127.0.0.1:20130/v1"
+        );
+        assert_eq!(
+            normalize_openai_base_url("http://127.0.0.1:20130/"),
+            "http://127.0.0.1:20130/v1"
+        );
+        assert_eq!(
+            normalize_openai_base_url("http://127.0.0.1:20130/v1/"),
+            "http://127.0.0.1:20130/v1"
+        );
+        assert_eq!(
+            normalize_openai_base_url("http://127.0.0.1:20130/v1/chat/completions"),
+            "http://127.0.0.1:20130/v1"
+        );
+        assert_eq!(
+            normalize_openai_base_url("http://127.0.0.1:20130/v1/models"),
+            "http://127.0.0.1:20130/v1"
+        );
+        assert_eq!(
+            normalize_openai_base_url("https://api.groq.com/openai/v1"),
+            "https://api.groq.com/openai/v1"
+        );
     }
 }

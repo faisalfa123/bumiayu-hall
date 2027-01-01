@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use std::process::Command;
 
 use crate::ai_engine::{
-    call_free_ai_with_guardrail, probe_router_health, AiCallOutcome, ChatTurn, ReqwestAiTransport,
+    call_free_ai_with_guardrail, probe_router_models, AiCallOutcome, ChatTurn, ReqwestAiTransport,
     RATE_LIMIT_MSG,
 };
 use crate::bridge::{
@@ -57,25 +57,73 @@ pub async fn chat_status_handler(State(state): State<AppState>) -> impl IntoResp
         .map(|s| s.chat_ai_enabled && s.ai_engine_kind != "none")
         .unwrap_or(true);
     let any_enabled = models.iter().any(|m| m.enabled && m.tier == "free");
-    let any_ready = chat_ai_enabled
-        && models
-            .iter()
-            .any(|m| m.enabled && m.tier == "free" && m.guard_status == "Siap (Rp0)");
+    let hybrid_enabled = settings
+        .as_ref()
+        .map(|s| s.hybrid_direct_fallback)
+        .unwrap_or(false);
+    let has_direct_ready = hybrid_enabled
+        && models.iter().any(|m| {
+            m.enabled
+                && m.tier == "free"
+                && m.route_mode == "direct_openai"
+                && m.api_key_set
+                && m.guard_status == "Siap (Rp0)"
+        });
+    let has_router_ready = models.iter().any(|m| {
+        m.enabled
+            && m.tier == "free"
+            && m.route_mode == "9router_go"
+            && m.guard_status == "Siap (Rp0)"
+    });
 
     // White-label strictly: NEVER return model, provider, or router names!
-    let status_label = if !chat_ai_enabled {
-        "Nonaktif"
+    let (status_label, ready) = if !chat_ai_enabled {
+        ("Nonaktif", false)
     } else if !any_enabled {
-        "Belum Aktif"
-    } else if any_ready {
-        "Siap"
+        ("Belum Aktif", false)
+    } else if has_direct_ready {
+        ("Siap", true)
+    } else if has_router_ready {
+        if let Some(ref s) = settings {
+            let key_opt = state
+                .hall_db
+                .decrypt_secret(&s.router_api_key_enc)
+                .ok()
+                .filter(|k| !k.trim().is_empty());
+            let probe =
+                probe_router_models(&state.http_client, &s.router_base_url, key_opt.as_deref(), 1500)
+                    .await;
+            if probe.auth_ok && !probe.models.is_empty() {
+                ("Siap", true)
+            } else {
+                ("Belum Terhubung", false)
+            }
+        } else {
+            ("Belum Terhubung", false)
+        }
     } else {
-        "Batas Kuota"
+        let has_conn_error = models.iter().any(|m| {
+            if !m.enabled || m.tier != "free" {
+                return false;
+            }
+            let err = m.last_error.to_ascii_lowercase();
+            !err.is_empty()
+                && !err.contains("kuota")
+                && !err.contains("batas aman")
+                && !err.contains("429")
+                && !err.contains("rate limit")
+                && !err.contains("billing")
+        });
+        if has_conn_error {
+            ("Belum Terhubung", false)
+        } else {
+            ("Batas Kuota", false)
+        }
     };
 
     Json(json!({
         "status": status_label,
-        "ready": any_ready,
+        "ready": ready,
         "zero_id": zero_id,
         "chat_ai_enabled": chat_ai_enabled
     }))
@@ -311,7 +359,7 @@ pub async fn chat_handler(
     (
         StatusCode::OK,
         Json(json!({
-            "status_label": if quota_exhausted { "Siap" } else { "Siap" },
+            "status_label": if quota_exhausted { "Belum Terhubung" } else { "Siap" },
             "reply": reply_text,
             "app_card": Value::Null,
             "drafts": drafts,
@@ -472,7 +520,14 @@ pub async fn admin_ai_overview_handler(
     let models = state.hall_db.list_models_with_usage().unwrap_or_default();
     let usage = state.hall_db.get_token_usage_summary().ok();
     let bridge_apps = state.hall_db.list_bridge_apps().unwrap_or_default();
-    let router_reachable = probe_router_health(&state.http_client, &settings.router_base_url).await;
+    let key_opt = state
+        .hall_db
+        .decrypt_secret(&settings.router_api_key_enc)
+        .ok()
+        .filter(|k| !k.trim().is_empty());
+    let probe =
+        probe_router_models(&state.http_client, &settings.router_base_url, key_opt.as_deref(), 2000)
+            .await;
     let router_active =
         is_router_unit_active_for_engine(&settings.ai_engine_kind, &state.manager_env);
 
@@ -484,9 +539,15 @@ pub async fn admin_ai_overview_handler(
             "usage_summary": usage,
             "bridge_apps": bridge_apps,
             "router_health": {
-                "endpoint": settings.router_base_url,
+                "endpoint": probe.endpoint,
                 "service_active": router_active,
-                "reachable": router_reachable
+                "reachable": probe.reachable,
+                "auth_ok": probe.auth_ok,
+                "status_code": probe.status_code,
+                "models_count": probe.models.len(),
+                "models_found": probe.models,
+                "combo_models": probe.combo_models,
+                "message": probe.message
             }
         })),
     )
@@ -586,6 +647,8 @@ pub async fn admin_update_ai_settings_handler(
         let _ = save_config(&state.config_path, &cfg);
     }
 
+    let _ = state.hall_db.clear_all_model_cooldowns();
+
     (
         StatusCode::OK,
         Json(json!({
@@ -599,6 +662,8 @@ pub async fn admin_update_ai_settings_handler(
 pub struct TestConnectionBody {
     #[serde(default)]
     pub endpoint: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
 }
 
 pub async fn admin_test_connection_handler(
@@ -623,54 +688,41 @@ pub async fn admin_test_connection_handler(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(&settings.router_base_url)
-        .trim_end_matches('/');
-    let probe_url = format!("{base}/models");
-    let key_plain = state
-        .hall_db
-        .decrypt_secret(&settings.router_api_key_enc)
-        .unwrap_or_default();
+        .unwrap_or(&settings.router_base_url);
+    let key_from_body = body
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let key_opt = if key_from_body.is_some() {
+        key_from_body
+    } else {
+        state
+            .hall_db
+            .decrypt_secret(&settings.router_api_key_enc)
+            .ok()
+            .filter(|k| !k.trim().is_empty())
+    };
 
-    let mut req = state
-        .http_client
-        .get(&probe_url)
-        .timeout(std::time::Duration::from_secs(4));
-    if !key_plain.trim().is_empty() {
-        req = req.bearer_auth(key_plain.trim());
-    }
+    let probe =
+        probe_router_models(&state.http_client, base, key_opt.as_deref(), 4000).await;
+    let ok = probe.auth_ok && !probe.models.is_empty();
 
-    match req.send().await {
-        Ok(resp) => {
-            let code = resp.status().as_u16();
-            let reachable = code < 500;
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "ok": reachable,
-                    "reachable": reachable,
-                    "status_code": code,
-                    "endpoint": probe_url,
-                    "message": if code >= 200 && code < 300 {
-                        "Koneksi ke gateway AI berhasil (endpoint aktif)."
-                    } else if code == 401 || code == 403 {
-                        "Gateway aktif, tetapi API key belum sesuai atau dibutuhkan."
-                    } else {
-                        "Gateway merespons, periksa status service atau alamat endpoint."
-                    }
-                })),
-            )
-        }
-        Err(_) => (
-            StatusCode::OK,
-            Json(json!({
-                "ok": false,
-                "reachable": false,
-                "status_code": 0,
-                "endpoint": probe_url,
-                "message": "Endpoint belum terjangkau. Pastikan service engine AI sedang berjalan dan port sesuai."
-            })),
-        ),
-    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": ok,
+            "reachable": probe.reachable,
+            "auth_ok": probe.auth_ok,
+            "status_code": probe.status_code,
+            "endpoint": probe.endpoint,
+            "models_count": probe.models.len(),
+            "models_found": probe.models,
+            "combo_models": probe.combo_models,
+            "message": probe.message
+        })),
+    )
 }
 
 #[derive(Deserialize)]
@@ -800,6 +852,26 @@ pub async fn admin_delete_model_handler(
             })),
         ),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
+    }
+}
+
+pub async fn admin_reset_cooldowns_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return unauthorized_json();
+    }
+    match state.hall_db.clear_all_model_cooldowns() {
+        Ok(_) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "message": "Cooldown dan catatan error sementara seluruh model berhasil direset.",
+                "models": state.hall_db.list_models_with_usage().unwrap_or_default()
+            })),
+        ),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))),
     }
 }
 

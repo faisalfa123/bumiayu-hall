@@ -56,6 +56,17 @@ export function AdminAiSettings({
   const [publishDomain, setPublishDomain] = useState('');
   const [testingConn, setTestingConn] = useState(false);
   const [connResult, setConnResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [connMeta, setConnMeta] = useState<{
+    reachable: boolean;
+    auth_ok: boolean;
+    status_code: number;
+    models_count: number;
+  } | null>(null);
+  const [discoveredModels, setDiscoveredModels] = useState<string[]>([]);
+  const [applyingModelCode, setApplyingModelCode] = useState<string | null>(null);
+  const [resettingCooldowns, setResettingCooldowns] = useState(false);
+  const [editingModelId, setEditingModelId] = useState<string | null>(null);
+  const [editingModelCode, setEditingModelCode] = useState('');
   const [applyingBind, setApplyingBind] = useState(false);
   const [bindResult, setBindResult] = useState<string>('');
   const [computedDashboardUrl, setComputedDashboardUrl] = useState<string>('');
@@ -129,6 +140,15 @@ export function AdminAiSettings({
       setMedicalWebEnabled(data.settings.medical_web_search_enabled);
       setAccessMode(data.settings.server_access_mode === 'publish' ? 'publish' : 'private');
       setPublishDomain(data.settings.publish_domain || '');
+      setDiscoveredModels(data.router_health.models_found || []);
+      if (typeof data.router_health.status_code === 'number') {
+        setConnMeta({
+          reachable: Boolean(data.router_health.reachable),
+          auth_ok: Boolean(data.router_health.auth_ok),
+          status_code: data.router_health.status_code,
+          models_count: data.router_health.models_count ?? (data.router_health.models_found?.length || 0),
+        });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal memuat konfigurasi AI.');
     } finally {
@@ -242,9 +262,20 @@ export function AdminAiSettings({
       const res = await fetch('/api/v2/admin/ai/test-connection', {
         method: 'POST',
         headers: authHeaders(true),
-        body: JSON.stringify({ endpoint: routerUrl }),
+        body: JSON.stringify({
+          endpoint: routerUrl,
+          ...(routerKey.trim() ? { api_key: routerKey.trim() } : {}),
+        }),
       });
       const data = await res.json();
+      const found: string[] = Array.isArray(data.models_found) ? data.models_found : [];
+      setDiscoveredModels(found);
+      setConnMeta({
+        reachable: Boolean(data.reachable),
+        auth_ok: Boolean(data.auth_ok),
+        status_code: Number(data.status_code || 0),
+        models_count: Number(data.models_count ?? found.length),
+      });
       setConnResult({
         ok: Boolean(data.ok),
         text: `${data.status_code ? `HTTP ${data.status_code}: ` : ''}${data.message || 'Selesai.'}`,
@@ -256,6 +287,102 @@ export function AdminAiSettings({
       });
     } finally {
       setTestingConn(false);
+    }
+  };
+
+  const handleResetCooldowns = async () => {
+    setResettingCooldowns(true);
+    try {
+      const res = await fetch('/api/v2/admin/ai/models/reset-cooldown', {
+        method: 'POST',
+        headers: authHeaders(false),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        onNotify(data.message || 'Cooldown model berhasil direset.');
+        await loadOverview();
+      } else {
+        onNotify(data.error || 'Gagal mereset cooldown model.');
+      }
+    } catch {
+      onNotify('Tidak dapat menghubungi server untuk mereset cooldown.');
+    } finally {
+      setResettingCooldowns(false);
+    }
+  };
+
+  const handleApplyDiscoveredModel = async (modelCode: string) => {
+    if (!overview) return;
+    const target =
+      overview.models.find((m) => m.id === '9router-free-primary') ||
+      overview.models.find((m) => m.route_mode === '9router_go');
+    if (!target) {
+      setNewModelCode(modelCode);
+      onNotify(`Model ${modelCode} disalin ke form tambah model.`);
+      return;
+    }
+    setApplyingModelCode(modelCode);
+    try {
+      const res = await fetch(`/api/v2/admin/ai/models/${encodeURIComponent(target.id)}`, {
+        method: 'PUT',
+        headers: authHeaders(true),
+        body: JSON.stringify({
+          id: target.id,
+          priority: target.priority,
+          display_name: target.display_name,
+          provider_name: target.provider_name,
+          route_mode: target.route_mode,
+          base_url: target.base_url,
+          model_id: modelCode,
+          tier: 'free',
+          daily_token_cap: target.daily_token_cap,
+          monthly_token_cap: target.monthly_token_cap,
+          enabled: true,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        onNotify(`Model utama (${target.display_name}) diubah ke ${modelCode} dan cooldown direset.`);
+        await loadOverview();
+      } else {
+        onNotify(data.error || 'Gagal menerapkan model terpilih.');
+      }
+    } finally {
+      setApplyingModelCode(null);
+    }
+  };
+
+  const handleSaveEditedModelCode = async (m: AiModelView) => {
+    const trimmed = editingModelCode.trim();
+    if (!trimmed) {
+      onNotify('Kode model tidak boleh kosong.');
+      return;
+    }
+    const res = await fetch(`/api/v2/admin/ai/models/${encodeURIComponent(m.id)}`, {
+      method: 'PUT',
+      headers: authHeaders(true),
+      body: JSON.stringify({
+        id: m.id,
+        priority: m.priority,
+        display_name: m.display_name,
+        provider_name: m.provider_name,
+        route_mode: m.route_mode,
+        base_url: m.base_url,
+        model_id: trimmed,
+        tier: 'free',
+        daily_token_cap: m.daily_token_cap,
+        monthly_token_cap: m.monthly_token_cap,
+        enabled: m.enabled,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok && data.ok) {
+      setEditingModelId(null);
+      setEditingModelCode('');
+      onNotify(`Kode model ${m.display_name} diperbarui ke ${trimmed} (cooldown direset).`);
+      await loadOverview();
+    } else {
+      onNotify(data.error || 'Gagal memperbarui kode model.');
     }
   };
 
@@ -538,8 +665,7 @@ export function AdminAiSettings({
                   Asisten Chat AI &amp; Gateway Lokal
                 </p>
                 <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  Status: {overview?.router_health.reachable ? 'Terjangkau' : 'Belum Terjangkau'} | Service:{' '}
-                  {overview?.router_health.service_active ? 'Aktif' : 'Nonaktif / Read-Only'}
+                  Endpoint: {overview?.router_health.endpoint || routerUrl}
                 </p>
               </div>
               <button
@@ -550,6 +676,104 @@ export function AdminAiSettings({
                 Restart Router
               </button>
             </div>
+
+            {(() => {
+              const effReachable = connMeta?.reachable ?? overview?.router_health.reachable ?? false;
+              const effAuthOk = connMeta?.auth_ok ?? overview?.router_health.auth_ok ?? false;
+              const effCode = connMeta?.status_code ?? overview?.router_health.status_code ?? 0;
+              const effModelsCount = connMeta?.models_count ?? overview?.router_health.models_count ?? discoveredModels.length;
+              const hasDirectReady =
+                hybridFallback &&
+                (overview?.models || []).some(
+                  (m) => m.enabled && m.route_mode === 'direct_openai' && m.api_key_set && m.guard_status === 'Siap (Rp0)'
+                );
+              const hasCooldownOrErr = (overview?.models || []).some(
+                (m) => m.enabled && (m.cooldown_active || Boolean(m.last_error))
+              );
+              const hasRouterEnabled = (overview?.models || []).some(
+                (m) => m.enabled && m.route_mode === '9router_go'
+              );
+              const lamps: { label: string; value: string; tone: 'ok' | 'warn' | 'err' }[] = [
+                {
+                  label: '1. Gateway & Service',
+                  value: `${effReachable ? 'Terjangkau' : 'Belum Terjangkau'} (service: ${
+                    overview?.router_health.service_active ? 'Aktif' : 'Nonaktif / Read-Only'
+                  })`,
+                  tone: effReachable ? 'ok' : 'err',
+                },
+                {
+                  label: '2. API Key Gateway',
+                  value: effAuthOk
+                    ? 'Diterima'
+                    : effCode === 401 || effCode === 403
+                    ? 'Ditolak (401/403)'
+                    : effReachable && effCode > 0
+                    ? `HTTP ${effCode}`
+                    : 'Belum Diuji',
+                  tone: effAuthOk ? 'ok' : effCode === 401 || effCode === 403 ? 'err' : 'warn',
+                },
+                {
+                  label: '3. Model di Gateway',
+                  value:
+                    effModelsCount > 0
+                      ? `${effModelsCount} model siap`
+                      : '0 model (hubungkan provider di dashboard 9router)',
+                  tone: effModelsCount > 0 ? 'ok' : 'warn',
+                },
+                {
+                  label: '4. Status Chat AI',
+                  value:
+                    !chatAiEnabled || aiEngineKind === 'none'
+                      ? 'Nonaktif'
+                      : hasDirectReady || (hasRouterEnabled && effAuthOk && effModelsCount > 0 && !hasCooldownOrErr)
+                      ? 'Siap'
+                      : hasCooldownOrErr
+                      ? 'Cooldown / Periksa Error'
+                      : 'Belum Siap',
+                  tone:
+                    !chatAiEnabled || aiEngineKind === 'none'
+                      ? 'warn'
+                      : hasDirectReady || (hasRouterEnabled && effAuthOk && effModelsCount > 0 && !hasCooldownOrErr)
+                      ? 'ok'
+                      : hasCooldownOrErr
+                      ? 'err'
+                      : 'warn',
+                },
+              ];
+
+              return (
+                <div
+                  aria-label="Checklist diagnostik 4 status koneksi AI"
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-sm"
+                >
+                  {lamps.map((lamp) => (
+                    <div
+                      key={lamp.label}
+                      className="p-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex items-start gap-sm"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`mt-1.5 w-2.5 h-2.5 rounded-full shrink-0 ${
+                          lamp.tone === 'ok'
+                            ? 'bg-light-primary dark:bg-status-live'
+                            : lamp.tone === 'err'
+                            ? 'bg-light-danger dark:bg-dark-danger'
+                            : 'bg-light-tertiary dark:bg-status-warn'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <p className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                          {lamp.label}
+                        </p>
+                        <p className="font-body text-card-subtitle text-light-on-surface dark:text-dark-on-surface break-words">
+                          {lamp.value}
+                        </p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
 
             <label className="flex items-center gap-sm min-h-[44px] cursor-pointer">
               <input
@@ -736,6 +960,26 @@ export function AdminAiSettings({
                   {connResult.text}
                 </p>
               )}
+              {discoveredModels.length > 0 && (
+                <div className="space-y-xs pt-xs">
+                  <p className="font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Model Terdeteksi di Gateway (ketuk untuk langsung dipakai pada model utama):
+                  </p>
+                  <div className="flex flex-wrap gap-xs">
+                    {discoveredModels.slice(0, 16).map((code) => (
+                      <button
+                        key={code}
+                        type="button"
+                        disabled={applyingModelCode !== null}
+                        onClick={() => handleApplyDiscoveredModel(code)}
+                        className="ios-tap min-h-[44px] px-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-mono text-telemetry-mono-sm text-light-on-surface dark:text-dark-on-surface hover:border-light-primary dark:hover:border-dark-primary disabled:opacity-60"
+                      >
+                        {applyingModelCode === code ? 'Menerapkan...' : code}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Panduan Setup Cepat */}
@@ -763,8 +1007,9 @@ export function AdminAiSettings({
                     <ol className="list-decimal list-inside space-y-1 font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
                       <li>Buka URL dashboard di atas (gunakan mode Tailscale atau Publik Domain bila membuka dari HP).</li>
                       <li>Login awal menggunakan sandi default <code className="font-mono">123456</code>, lalu segera ganti sandi di pengaturan 9router-go.</li>
-                      <li>Hubungkan minimal satu provider tier gratis (mis. Groq, OpenRouter free, atau Gemini free).</li>
-                      <li>Buat API key gateway, tempel ke kolom API Key Gateway di atas, klik Simpan Pengaturan AI, lalu Uji Koneksi Endpoint.</li>
+                      <li>Wajib hubungkan minimal 1 provider gratis di dalam dashboard 9router-go (mis. Groq, Gemini free, OpenRouter :free, atau iFlow). Tanpa provider ini, <code className="font-mono">/v1/models</code> tetap kosong.</li>
+                      <li>Buat API key gateway, tempel ke kolom API Key Gateway di atas, klik Simpan Pengaturan AI, lalu Uji Koneksi Endpoint sampai muncul minimal 1 model.</li>
+                      <li>Kode <code className="font-mono">free/auto</code> otomatis memilih model pertama dari <code className="font-mono">/v1/models</code>, atau Anda dapat mengetuk salah satu chip model yang terdeteksi.</li>
                     </ol>
                   )}
                   {aiEngineKind === '9routerx' && (
@@ -891,59 +1136,120 @@ export function AdminAiSettings({
 
           {/* Free models fallback queue */}
           <div className="p-md rounded-card bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-sm">
-            <h4 className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface">
-              Urutan Fallback Model Gratis (tier: free)
-            </h4>
+            <div className="flex flex-wrap items-center justify-between gap-sm">
+              <h4 className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface">
+                Urutan Fallback Model Gratis (tier: free)
+              </h4>
+              <button
+                type="button"
+                disabled={resettingCooldowns}
+                onClick={handleResetCooldowns}
+                className="ios-tap inline-flex items-center gap-xs min-h-[44px] px-md rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-label text-label-sm disabled:opacity-60"
+              >
+                <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                <span>{resettingCooldowns ? 'Mereset...' : 'Reset Cooldown'}</span>
+              </button>
+            </div>
             <div className="space-y-sm">
               {(overview?.models || []).map((m, idx) => (
                 <div
                   key={m.id}
-                  className="p-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-sm"
+                  className="p-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant space-y-sm"
                 >
-                  <div className="min-w-0">
-                    <p className="font-card text-card-title">
-                      #{m.priority} {m.display_name}
-                    </p>
-                    <p className="font-mono text-telemetry-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant break-all">
-                      {m.route_mode} | {m.model_id} | {m.guard_status}
-                      {m.api_key_set ? ' | key tersimpan' : ''}
-                    </p>
+                  <div className="flex flex-wrap items-center justify-between gap-sm">
+                    <div className="min-w-0 flex-1">
+                      <p className="font-card text-card-title">
+                        #{m.priority} {m.display_name}
+                      </p>
+                      <p className="font-mono text-telemetry-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant break-all">
+                        {m.route_mode} | {m.model_id} | {m.guard_status}
+                        {m.api_key_set ? ' | key tersimpan' : ''}
+                      </p>
+                      {m.last_error && (
+                        <p
+                          role="alert"
+                          className="mt-1 font-body text-card-subtitle text-light-danger dark:text-dark-danger break-words"
+                        >
+                          Error terakhir: {m.last_error}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-xs">
+                      <button
+                        type="button"
+                        aria-label={`Naikkan prioritas ${m.display_name}`}
+                        onClick={() => handleMoveModel(idx, -1)}
+                        disabled={idx === 0}
+                        className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm border border-light-outline dark:border-dark-outline disabled:opacity-40"
+                      >
+                        <ArrowUp className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Turunkan prioritas ${m.display_name}`}
+                        onClick={() => handleMoveModel(idx, 1)}
+                        disabled={idx === (overview?.models.length || 1) - 1}
+                        className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm border border-light-outline dark:border-dark-outline disabled:opacity-40"
+                      >
+                        <ArrowDown className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingModelId(m.id);
+                          setEditingModelCode(m.model_id);
+                        }}
+                        className="ios-tap min-h-[44px] px-sm rounded-sm border border-light-outline dark:border-dark-outline font-label text-label-sm"
+                      >
+                        Edit Model ID
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleModel(m)}
+                        className="min-h-[44px] px-sm rounded-sm border border-light-outline dark:border-dark-outline font-label text-label-sm"
+                      >
+                        {m.enabled ? 'Aktif' : 'Nonaktif'}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`Hapus ${m.display_name}`}
+                        onClick={() => handleDeleteModel(m.id)}
+                        className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm border border-light-danger dark:border-dark-danger text-light-danger dark:text-dark-danger"
+                      >
+                        <Trash2 className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-xs">
-                    <button
-                      type="button"
-                      aria-label={`Naikkan prioritas ${m.display_name}`}
-                      onClick={() => handleMoveModel(idx, -1)}
-                      disabled={idx === 0}
-                      className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm border border-light-outline dark:border-dark-outline disabled:opacity-40"
-                    >
-                      <ArrowUp className="w-4 h-4" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Turunkan prioritas ${m.display_name}`}
-                      onClick={() => handleMoveModel(idx, 1)}
-                      disabled={idx === (overview?.models.length || 1) - 1}
-                      className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm border border-light-outline dark:border-dark-outline disabled:opacity-40"
-                    >
-                      <ArrowDown className="w-4 h-4" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleModel(m)}
-                      className="min-h-[44px] px-sm rounded-sm border border-light-outline dark:border-dark-outline font-label text-label-sm"
-                    >
-                      {m.enabled ? 'Aktif' : 'Nonaktif'}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Hapus ${m.display_name}`}
-                      onClick={() => handleDeleteModel(m.id)}
-                      className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm border border-light-danger dark:border-dark-danger text-light-danger dark:text-dark-danger"
-                    >
-                      <Trash2 className="w-4 h-4" aria-hidden="true" />
-                    </button>
-                  </div>
+                  {editingModelId === m.id && (
+                    <div className="pt-xs border-t border-light-outline-variant dark:border-dark-outline-variant flex flex-col sm:flex-row gap-sm">
+                      <input
+                        aria-label={`Kode model baru untuk ${m.display_name}`}
+                        value={editingModelCode}
+                        onChange={(e) => setEditingModelCode(e.target.value)}
+                        placeholder="mis. groq/llama-3.1-8b-instant atau free/auto"
+                        className={`${inputCls} flex-1 font-mono`}
+                      />
+                      <div className="flex gap-xs">
+                        <button
+                          type="button"
+                          onClick={() => handleSaveEditedModelCode(m)}
+                          className="ios-tap min-h-[44px] px-md rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
+                        >
+                          Simpan
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingModelId(null);
+                            setEditingModelCode('');
+                          }}
+                          className="ios-tap min-h-[44px] px-md rounded-sm border border-light-outline dark:border-dark-outline font-label text-label-sm"
+                        >
+                          Batal
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

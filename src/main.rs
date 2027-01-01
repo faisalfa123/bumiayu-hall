@@ -177,6 +177,10 @@ pub fn build_app(state: AppState) -> Router {
             post(v2_api::admin_reorder_models_handler),
         )
         .route(
+            "/api/v2/admin/ai/models/reset-cooldown",
+            post(v2_api::admin_reset_cooldowns_handler),
+        )
+        .route(
             "/api/v2/admin/bridge/apps/:slug",
             axum::routing::put(v2_api::admin_update_bridge_app_handler),
         )
@@ -2548,5 +2552,235 @@ mod tests {
 
         assert_eq!(hall_db.get_draft(bugar_id).unwrap().unwrap().status, "CONFIRMED");
         assert_eq!(hall_db.get_draft(dm_id).unwrap().unwrap().status, "CONFIRMED");
+    }
+
+    #[tokio::test]
+    async fn test_v2202_9router_auto_model_probe_and_reset_cooldown() {
+        use axum::extract::State as AxState;
+        use std::sync::{Arc as StdArc, Mutex as StdMutex};
+
+        #[derive(Clone)]
+        struct MockRouterState {
+            mode: StdArc<StdMutex<u8>>, // 0 = ok with model, 1 = empty data[], 2 = 401
+            last_chat_body: StdArc<StdMutex<Option<serde_json::Value>>>,
+        }
+
+        let mstate = MockRouterState {
+            mode: StdArc::new(StdMutex::new(0)),
+            last_chat_body: StdArc::new(StdMutex::new(None)),
+        };
+
+        let mock_router = Router::new()
+            .route(
+                "/v1/models",
+                get(|AxState(st): AxState<MockRouterState>, headers: axum::http::HeaderMap| async move {
+                    let mode = *st.mode.lock().unwrap();
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if mode == 2 || auth != "Bearer test-9r-key" {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(serde_json::json!({ "error": "unauthorized" })),
+                        );
+                    }
+                    if mode == 1 {
+                        return (StatusCode::OK, Json(serde_json::json!({ "data": [] })));
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "data": [{ "id": "groq/llama-3.1-8b-instant", "owned_by": "groq" }]
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(|AxState(st): AxState<MockRouterState>, Json(payload): Json<serde_json::Value>| async move {
+                    *st.last_chat_body.lock().unwrap() = Some(payload.clone());
+                    let model_ok = payload["model"] == "groq/llama-3.1-8b-instant";
+                    let stream_ok = payload["stream"] == false;
+                    if model_ok && stream_ok {
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "choices": [{ "message": { "content": "Halo dari mock 9router!" } }],
+                                "usage": { "prompt_tokens": 6, "completion_tokens": 5, "total_tokens": 11 }
+                            })),
+                        )
+                    } else {
+                        (
+                            StatusCode::BAD_REQUEST,
+                            Json(serde_json::json!({ "error": { "message": "model or stream mismatch" } })),
+                        )
+                    }
+                }),
+            )
+            .with_state(mstate.clone());
+
+        let rlistener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let raddr = rlistener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(rlistener, mock_router).await;
+        });
+
+        let (base, admin_token, _cfg, hall_db) = spawn_test_server_full().await;
+        let client = Client::new();
+
+        // Point to mock router WITHOUT /v1 suffix to verify normalization
+        let save_res = client
+            .put(format!("{base}/api/v2/admin/ai/settings"))
+            .header("X-Admin-Token", &admin_token)
+            .json(&serde_json::json!({
+                "router_base_url": format!("http://{raddr}"),
+                "router_api_key": "test-9r-key",
+                "hybrid_direct_fallback": false,
+                "auto_switch_threshold_pct": 90,
+                "per_user_rpm_limit": 20,
+                "zero_id_enabled": true,
+                "medical_web_search_enabled": false,
+                "server_access_mode": "private",
+                "publish_domain": ""
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(save_res.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            hall_db.get_ai_settings().unwrap().router_base_url,
+            format!("http://{raddr}/v1")
+        );
+
+        // Scenario A: free/auto resolves groq/llama-3.1-8b-instant with stream:false
+        let st_ok: serde_json::Value = client
+            .get(format!("{base}/api/v2/chat/status"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(st_ok["status"], "Siap");
+        assert_eq!(st_ok["ready"], true);
+
+        let chat_ok: serde_json::Value = client
+            .post(format!("{base}/api/v2/chat"))
+            .json(&serde_json::json!({ "message": "halo" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(chat_ok["status_label"], "Siap");
+        assert_eq!(chat_ok["quota_exhausted"], false);
+        assert_eq!(chat_ok["reply"], "Halo dari mock 9router!");
+        let sent_payload = mstate.last_chat_body.lock().unwrap().clone().unwrap();
+        assert_eq!(sent_payload["model"], "groq/llama-3.1-8b-instant");
+        assert_eq!(sent_payload["stream"], false);
+
+        // Scenario B: empty /v1/models -> ok=false, auth_ok=true, models_count=0, status="Belum Terhubung"
+        *mstate.mode.lock().unwrap() = 1;
+        let tc_empty: serde_json::Value = client
+            .post(format!("{base}/api/v2/admin/ai/test-connection"))
+            .header("X-Admin-Token", &admin_token)
+            .json(&serde_json::json!({ "endpoint": format!("http://{raddr}") }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(tc_empty["ok"], false);
+        assert_eq!(tc_empty["auth_ok"], true);
+        assert_eq!(tc_empty["models_count"], 0);
+
+        let st_empty_text = client
+            .get(format!("{base}/api/v2/chat/status"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let st_empty: serde_json::Value = serde_json::from_str(&st_empty_text).unwrap();
+        assert_eq!(st_empty["status"], "Belum Terhubung");
+        assert_eq!(st_empty["ready"], false);
+        assert!(!st_empty_text.to_ascii_lowercase().contains("9router"));
+
+        // Scenario C: 401 unauthorized -> ok=false, reachable=true, auth_ok=false, status_code=401
+        *mstate.mode.lock().unwrap() = 2;
+        let tc_401: serde_json::Value = client
+            .post(format!("{base}/api/v2/admin/ai/test-connection"))
+            .header("X-Admin-Token", &admin_token)
+            .json(&serde_json::json!({ "endpoint": format!("http://{raddr}/v1"), "api_key": "wrong-key" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(tc_401["ok"], false);
+        assert_eq!(tc_401["reachable"], true);
+        assert_eq!(tc_401["auth_ok"], false);
+        assert_eq!(tc_401["status_code"], 401);
+
+        // Scenario D: reset-cooldown requires token (401) and clears cooldown with token (200); settings save also clears
+        hall_db
+            .set_model_cooldown("9router-free-primary", db::now_unix_i64() + 600, "HTTP 400: test")
+            .unwrap();
+        let rc_unauth = client
+            .post(format!("{base}/api/v2/admin/ai/models/reset-cooldown"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rc_unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let rc_ok = client
+            .post(format!("{base}/api/v2/admin/ai/models/reset-cooldown"))
+            .header("X-Admin-Token", &admin_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rc_ok.status(), reqwest::StatusCode::OK);
+        let m_after = hall_db
+            .list_models()
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == "9router-free-primary")
+            .unwrap();
+        assert_eq!(m_after.cooldown_until, 0);
+        assert_eq!(m_after.last_error, "");
+
+        hall_db
+            .set_model_cooldown("9router-free-primary", db::now_unix_i64() + 600, "HTTP 500: test")
+            .unwrap();
+        let save_clear = client
+            .put(format!("{base}/api/v2/admin/ai/settings"))
+            .header("X-Admin-Token", &admin_token)
+            .json(&serde_json::json!({
+                "router_base_url": format!("http://{raddr}/v1"),
+                "hybrid_direct_fallback": false,
+                "auto_switch_threshold_pct": 90,
+                "per_user_rpm_limit": 20,
+                "zero_id_enabled": true,
+                "medical_web_search_enabled": false,
+                "server_access_mode": "private",
+                "publish_domain": ""
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(save_clear.status(), reqwest::StatusCode::OK);
+        let m_after_save = hall_db
+            .list_models()
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == "9router-free-primary")
+            .unwrap();
+        assert_eq!(m_after_save.cooldown_until, 0);
+        assert_eq!(m_after_save.last_error, "");
     }
 }

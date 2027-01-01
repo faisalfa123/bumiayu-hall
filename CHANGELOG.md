@@ -1,5 +1,24 @@
 # Changelog
 
+## [2.2.02] - 2027-01-01
+### Fixed & Added
+- **Perbaikan Koneksi `9router-go` & Auto-Resolve Model (`src/ai_engine.rs`, `src/db.rs`)**:
+  - Menambahkan `normalize_openai_base_url` yang otomatis menormalkan URL gateway (menghapus akhiran `/chat/completions` atau `/models` dan menambahkan `/v1` jika belum ada path).
+  - Menambahkan `probe_router_models` serta `AiHttpTransport::fetch_models` agar `model_id` default `free/auto` pada jalur `9router_go` otomatis memilih combo/model nyata pertama dari `GET /v1/models` alih-alih mengirim string `free/auto` mentah yang memicu HTTP `400`/`404`.
+  - Menambahkan `"stream": false` pada payload `/chat/completions`, ringkasan pesan error HTTP aman (`error.message` maks 160 karakter tanpa kredensial) pada `last_error`, dan memperpendek cooldown error koneksi/HTTP menjadi 30 detik.
+  - Mereset cooldown dan `last_error` secara otomatis saat admin memperbarui model (`upsert_model`) atau menyimpan pengaturan AI (`PUT /api/v2/admin/ai/settings`), serta menambahkan helper `clear_all_model_cooldowns`.
+- **Diagnostik Status Akurat & Endpoint Reset Cooldown (`src/v2_api.rs`, `src/main.rs`)**:
+  - Memperbarui `GET /api/v2/chat/status` agar memverifikasi keterjangkauan gateway dan ketersediaan `/v1/models` secara white-label (mengembalikan `Belum Terhubung` bila gagal atau kosong, `Siap` hanya jika terhubung atau ada cadangan direct gratis aktif). Memperbaiki bug `status_label` pada `chat_handler` yang sebelumnya selalu mengembalikan `Siap`.
+  - Memperbarui `GET /api/v2/admin/ai/overview` dan `POST /api/v2/admin/ai/test-connection` (kini menerima `api_key` opsional dari form sebelum disimpan) agar mengembalikan `auth_ok`, `status_code`, `models_count`, `models_found`, `combo_models`, dan `message` yang akurat (`ok` bernilai `true` hanya bila `auth_ok && models_count > 0`).
+  - Menambahkan endpoint admin baru `POST /api/v2/admin/ai/models/reset-cooldown` (wajib `X-Admin-Token`).
+- **UI Diagnostik 4 Lampu, Chip Model, & Edit Inline (`frontend/src/components/AdminAiSettings.tsx`, `ChatOverlay.tsx`, `frontend/src/types.ts`)**:
+  - Menambahkan Checklist Diagnostik 4 Lampu di sub-tab **Bridge & AI** (`1. Gateway & Service`, `2. API Key Gateway`, `3. Model di Gateway`, `4. Status Chat AI`).
+  - Menampilkan chip **Model Terdeteksi di Gateway** yang dapat diketuk langsung untuk menerapkan `model_id` ke model utama, tombol **Reset Cooldown**, tampilan `Error terakhir:` pada tiap baris model, serta tombol **Edit Model ID** inline (seluruh kontrol minimal `44px`).
+  - Memperbarui `ChatOverlay.tsx` agar menyinkronkan badge status langsung dari respons `POST /api/v2/chat` dan menampilkan banner netral white-label ketika status `Belum Terhubung`.
+- **Panduan Penggunaan & Troubleshooting AI (`docs/AI_GUIDE.md`, `README.md`, `docs/ARCHITECTURE.md`)**:
+  - Menambahkan panduan lengkap [docs/AI_GUIDE.md](docs/AI_GUIDE.md) berisi arsitektur 2 lapisan `9router-go`, 5 langkah setup awal, arti status koneksi (Chat white-label, 4 lampu Admin, dan TUI), tabel troubleshooting termasuk perintah `curl`, alternatif Direct OpenAI-compatible/Ollama, dan panduan pemakaian harian.
+  - Memperbarui `README.md` dengan ringkasan `v2.2.02`, panduan singkat menghubungkan AI, tautan ke `docs/AI_GUIDE.md`, serta sinkronisasi versi (`2.2.02` / `2.2.2`).
+
 ## [2.2.01] - 2027-01-01
 ### Fixed & Added
 - **Opsi AI, Pilihan Engine, dan Akses Non-Lokal pada Installer TUI (`deploy/install.sh`, `src/main.rs`, `src/db.rs`, `src/deps.rs`, `src/tui.rs`)**:

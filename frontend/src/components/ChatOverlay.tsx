@@ -519,6 +519,10 @@ export function ChatOverlay({
       if (!res.ok && !data.reply) {
         throw new Error(`HTTP ${res.status}`);
       }
+      if (typeof data.status_label === 'string' && data.status_label.trim()) {
+        setStatusLabel(data.status_label);
+        setReadyFlag(data.status_label === 'Siap');
+      }
       const assistantMsg: ChatMessage = {
         id: `a_${Date.now()}`,
         role: 'assistant',
@@ -644,6 +648,20 @@ export function ChatOverlay({
       </header>
 
       <main className="flex-1 w-full max-w-2xl mx-auto overflow-y-auto py-md space-y-md">
+        {!readyFlag && statusLabel === 'Belum Terhubung' && (
+          <div
+            role="status"
+            className="p-sm px-md rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-tertiary dark:border-dark-tertiary flex items-start gap-sm"
+          >
+            <AlertTriangle
+              className="w-4 h-4 shrink-0 mt-0.5 text-light-tertiary dark:text-dark-tertiary"
+              aria-hidden="true"
+            />
+            <p className="font-body text-card-subtitle text-light-on-surface dark:text-dark-on-surface">
+              Asisten AI belum terhubung. Pintasan buka aplikasi lokal (mis. senandung, bugar) tetap berjalan 0 token. Admin dapat mengecek 4 status koneksi di Pengaturan &gt; Akses Administrator &gt; Bridge &amp; AI.
+            </p>
+          </div>
+        )}
         {messages.length === 0 && (
           <div className="animate-ios-tab-enter cel-card bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline rounded-card p-lg space-y-md">
             <h3 className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface">

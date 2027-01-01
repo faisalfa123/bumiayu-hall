@@ -22,6 +22,16 @@ Binary utama tetap di bawah batas **50 MB** (profil rilis ramping dengan `lto = 
 - **Katalog 11 Aplikasi & Staging Arsip (`catalog.json`, `src/catalog.rs`, `src/manager.rs`)**: Mendukung pencocokan wildcard (`wildcard_match`), ekstraksi arsip `.tar.gz`/`.tgz` dan `.zip` (`archive_binary` via `stage_downloaded_binary`), serta template `{BIND_HOST}`.
 - **Fallback Monogram Ikon SVG (`src/main.rs`)**: `app_icon_handler` mengembalikan HTTP `200 image/svg+xml` monogram deterministik alih-alih `404` bila ikon belum terdaftar atau gagal di-cache.
 
+## 0.2. Penyempurnaan Koneksi & Diagnostik AI (v2.2.02)
+
+- **Normalisasi URL & Probe `/v1/models` (`src/ai_engine.rs`)**: Menambahkan `normalize_openai_base_url` (otomatis menambah `/v1` jika URL hanya berisi host/port) dan `probe_router_models` (mengembalikan `reachable`, `auth_ok`, `status_code`, daftar `models`, `combo_models`, dan pesan diagnostik).
+- **Resolusi Otomatis `free/auto` & Payload Non-Streaming (`src/ai_engine.rs`)**: Saat model `9router_go` memakai `model_id` bernilai `free/auto`, backend mengambil model nyata pertama dari `/v1/models` (memprioritaskan combo). Request `/chat/completions` kini menyertakan `"stream": false`, ringkasan detail error HTTP (maks 160 karakter tanpa kredensial), serta cooldown singkat 30 detik untuk error koneksi/HTTP.
+- **Diagnostik Status Jujur & Endpoint Reset Cooldown (`src/v2_api.rs`, `src/db.rs`, `src/main.rs`)**:
+  - `GET /api/v2/chat/status` kini memeriksa keterjangkauan gateway dan ketersediaan model (dengan tetap mempertahankan white-label penuh: mengembalikan `Belum Terhubung` bila gateway mati, API key ditolak, atau `/v1/models` kosong).
+  - `POST /api/v2/admin/ai/test-connection` menerima `api_key` opsional dari form, memvalidasi `auth_ok` dan isi `/v1/models`, serta mengembalikan daftar model terdeteksi untuk dipilih langsung dari Web UI.
+  - Endpoint admin baru `POST /api/v2/admin/ai/models/reset-cooldown` (wajib `X-Admin-Token`) mereset cooldown dan catatan `last_error` seluruh model. Menyimpan pengaturan AI (`PUT /api/v2/admin/ai/settings`) dan memperbarui model (`upsert_model`) juga mereset cooldown secara otomatis.
+  - Panduan lengkap pengguna dan troubleshooting tersedia di [docs/AI_GUIDE.md](AI_GUIDE.md).
+
 ## 1. Skema Arsitektur Sistem
 
 ```mermaid

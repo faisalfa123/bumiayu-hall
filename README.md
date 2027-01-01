@@ -4,7 +4,32 @@
 
 Bumiayu Hall tidak membundel binary aplikasi lain ke dalam dirinya. **11 aplikasi resmi** (**Senandung**, **Bugar**, **DompetMungil**, **FileBrowser**, **Memos**, **Homebox**, **Syncthing**, **Beszel Hub**, **Gotify**, **Fusion RSS**, dan **9router-go**) maupun aplikasi custom dipasang dari katalog manifest GitHub Releases ke `/opt/bumiayu-apps/<slug>`, dikelola sebagai service `systemd` terpisah, dirutekan ulang lewat reverse proxy subdomain atau direct port, dan dapat dijalankan berdampingan di wadah iframe persisten agar tetap hidup saat di-minimize.
 
-Untuk detail diagram sistem, flowchart instalasi/rollback, struktur direktori, dan kontrak API, baca [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Untuk standar visual, warna, dan aksesibilitas, baca [DESIGN.md](DESIGN.md).
+Untuk panduan lengkap setup, arti status koneksi, dan troubleshooting Asisten Chat AI (`9router-go` maupun alternatif gratis), baca [docs/AI_GUIDE.md](docs/AI_GUIDE.md). Untuk detail diagram sistem, flowchart instalasi/rollback, struktur direktori, dan kontrak API, baca [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Untuk standar visual, warna, dan aksesibilitas, baca [DESIGN.md](DESIGN.md).
+
+## Pembaruan v2.2.02 (Bugfix Koneksi 9router, Diagnostik AI & Panduan Chat)
+
+- **Perbaikan Koneksi `9router-go` & Auto-Resolve Model (`src/ai_engine.rs`, `src/db.rs`)**:
+  - URL gateway tanpa akhiran `/v1` otomatis dinormalisasi ke `/v1`.
+  - Model default `free/auto` pada `9router_go` kini otomatis mengambil combo/model nyata pertama dari `GET /v1/models` agar tidak lagi memicu HTTP `400`/`404`.
+  - Request `/chat/completions` menyertakan `"stream": false`, menyimpan ringkasan error HTTP aman pada `last_error`, dan mereset cooldown otomatis saat pengaturan disimpan atau model diperbarui.
+- **Diagnostik Status Jujur & Endpoint Reset Cooldown (`src/v2_api.rs`, `src/main.rs`)**:
+  - `GET /api/v2/chat/status` kini memeriksa keterjangkauan gateway dan daftar `/v1/models` secara white-label (menampilkan `Belum Terhubung` saat gateway mati, API key ditolak, atau belum ada provider di `9router-go`).
+  - `POST /api/v2/admin/ai/test-connection` menerima `api_key` sementara dari form dan mengembalikan daftar model siap pakai.
+  - Ditambahkan endpoint `POST /api/v2/admin/ai/models/reset-cooldown` (wajib `X-Admin-Token`).
+- **UI Diagnostik 4 Lampu & Panduan Lengkap (`AdminAiSettings.tsx`, `ChatOverlay.tsx`, `docs/AI_GUIDE.md`)**:
+  - Checklist Diagnostik 4 Lampu di sub-tab **Bridge & AI** (`1. Gateway & Service`, `2. API Key Gateway`, `3. Model di Gateway`, `4. Status Chat AI`), chip model terdeteksi yang bisa diketuk langsung, tampilan `Error terakhir:`, tombol **Reset Cooldown**, dan **Edit Model ID** inline.
+  - Banner netral white-label di layar **Chat** saat status `Belum Terhubung`.
+  - Panduan lengkap setup dan troubleshooting tersedia di [docs/AI_GUIDE.md](docs/AI_GUIDE.md).
+
+## Panduan Singkat Menghubungkan & Menggunakan Chat AI
+
+1. Pastikan `bumiayu-9router.service` aktif (`sudo systemctl status bumiayu-9router.service`). Untuk akses dari HP, aktifkan mode **Tailscale / LAN** di **Pengaturan > Akses Administrator > Bridge & AI** lalu klik **Terapkan Binding & Restart Router**.
+2. Buka dashboard `9router-go` (sandi awal `123456`, segera ganti), lalu **wajib hubungkan minimal 1 provider gratis** (Groq, Gemini free, OpenRouter `:free`, atau iFlow). API key `9router-go` saja belum cukup bila belum ada provider terhubung.
+3. Buat API key di menu **API Keys** dashboard `9router-go`.
+4. Di Bumiayu Hall, buka **Pengaturan > Akses Administrator > Buka Kunci** (default `admin123`) > **Bridge & AI**, pastikan URL mengarah ke `http://127.0.0.1:20130/v1`, tempel API key gateway, lalu klik **Simpan Pengaturan AI**.
+5. Klik **Uji Koneksi Endpoint** sampai ke-4 lampu diagnostik hijau dan muncul minimal 1 model. Biarkan `free/auto` atau ketuk salah satu chip model terdeteksi, lalu coba chat dari kolom pencarian **Home**.
+
+Untuk arti setiap status (`Siap`, `Belum Terhubung`, `Batas Kuota`, `Belum Aktif`, `Nonaktif`), perintah `curl` diagnostik SSH, serta alternatif tanpa `9router-go` (Groq / OpenRouter `:free` / Ollama), baca [docs/AI_GUIDE.md](docs/AI_GUIDE.md).
 
 ## Pembaruan v2.2.01 (Bugfix & Penyempurnaan)
 
@@ -76,7 +101,7 @@ Untuk detail diagram sistem, flowchart instalasi/rollback, struktur direktori, d
 Sumber versi utama tercatat pada [VERSION](VERSION) dan disinkronkan dalam format SemVer di [Cargo.toml](Cargo.toml):
 - **`A` (Major / Stable):** Rilis stabil besar atau perubahan arsitektur (contoh: `1.0.00` arsip di branch `v1-old` / `v1-stable`, serta `2.1.00` arsip pra-AI di branch `v2-old`).
 - **`B` (Beta / Feature):** Penambahan fitur dalam siklus rilis berjalan (contoh: `2.2.00`).
-- **`CC` (Canary / Bugfix):** Perbaikan bug cepat atau penyesuaian minor (contoh: `2.2.01` rilis saat ini).
+- **`CC` (Canary / Bugfix):** Perbaikan bug cepat atau penyesuaian minor (contoh: `2.2.02` rilis saat ini).
 
 ## Aturan Kontribusi & Dokumentasi Proyek
 
@@ -89,7 +114,7 @@ Repositori ini memberlakukan aturan wajib pada [AGENTS.md](AGENTS.md) dan [GEMIN
 
 | Branch | Versi | Keterangan |
 | --- | --- | --- |
-| `main` (default) | `v2.2.01` (terbaru) | Rilis terbaru dengan Asisten Chat AI (`9router-go`, `9routerx`, Ollama, atau manual OpenAI), Guardrail Rp0, 11 aplikasi katalog resmi, Terminal TUI `bumiayu-hall-tui`, dan animasi halus gaya iOS. |
+| `main` (default) | `v2.2.02` (terbaru) | Rilis terbaru dengan perbaikan koneksi `9router-go` (auto-resolve `free/auto`), diagnostik 4 lampu AI, panduan [docs/AI_GUIDE.md](docs/AI_GUIDE.md), Guardrail Rp0, 11 aplikasi katalog resmi, Terminal TUI `bumiayu-hall-tui`, dan animasi halus gaya iOS. |
 | `v2-old` | `v2.1.00` | Arsip v2 sebelum integrasi Asisten Chat AI (Mode Kantor Keep-Alive, Katalog 3 aplikasi, safe-area iPhone, PWA Quick Actions). |
 | `v1-old` / `v1-stable` | `v1.0.00` | Arsip v1 stabil (launcher awal sebelum standalone app manager dan Mode Kantor Keep-Alive). |
 
