@@ -19,6 +19,7 @@
   - Menaikkan dial gerak ke `MOTION 2` dengan kurva pegas `cubic-bezier(0.32, 0.72, 0, 1)`: animasi buka dan tutup mulus pada `ChatOverlay` (`ios-sheet-in` / `ios-sheet-out`), transisi perpindahan tab dan sub-tab (`ios-tab-enter`), animasi buka `OfficeWorkspace` (`ios-workspace-in`), `ActiveAppsDock` (`ios-dock-in`), dialog (`ios-modal-in`), serta respons sentuh `.ios-tap` (otomatis dimatikan pada `prefers-reduced-motion` dan `lite-mode`).
   - Memperbaiki error HTTP `404` pada `GET /api/apps/:slug/icon` dengan mengembalikan monogram SVG deterministik HTTP `200 image/svg+xml` saat ikon aplikasi belum terdaftar atau belum tersimpan di cache.
   - Menaikkan seluruh target sentuh `< 44px` di `SettingsTab` (sakelar `ToggleSwitch`, tombol `Tambah`, `Sinkronkan Aplikasi`, `Muat Ulang Ikon`, hapus tile, `Caddy`/`Nginx`, `HTTPS`/`HTTP`, `Kunci Kembali`, `Buka Kunci`, `Lupa Sandi`, `Reset Sandi Admin`, `Test`/`Simpan Koneksi`, pilihan `Admin`/`Root`, simpan sandi/pertanyaan, toggle dan simpan YAML) serta tombol tutup mini-status `OfficeWorkspace` menjadi minimal `44px`.
+- **Konsolidasi Branch & Dokumentasi (`README.md`)**: Menggabungkan rilis terbaru `v2.2.01` ke branch default `main`, membuat branch arsip `v2-old` (`v2.1.00`) dan `v1-old` (`v1.0.00`, melengkapi `v1-stable`), serta memperbarui `README.md` dengan tabel struktur branch, perintah installer/flag terbaru, lokasi panel pengaturan AI/TUI, flowchart, dan panduan uninstall.
 
 ## [2.2.00] - 2026-12-31
 ### Added & Changed

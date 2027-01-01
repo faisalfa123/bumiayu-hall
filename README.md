@@ -74,7 +74,7 @@ Untuk detail diagram sistem, flowchart instalasi/rollback, struktur direktori, d
 ## Skema Versi `A.B.CC`
 
 Sumber versi utama tercatat pada [VERSION](VERSION) dan disinkronkan dalam format SemVer di [Cargo.toml](Cargo.toml):
-- **`A` (Major / Stable):** Rilis stabil besar atau perubahan arsitektur (contoh: `1.0.00` arsip di branch `v1-stable`).
+- **`A` (Major / Stable):** Rilis stabil besar atau perubahan arsitektur (contoh: `1.0.00` arsip di branch `v1-old` / `v1-stable`, serta `2.1.00` arsip pra-AI di branch `v2-old`).
 - **`B` (Beta / Feature):** Penambahan fitur dalam siklus rilis berjalan (contoh: `2.2.00`).
 - **`CC` (Canary / Bugfix):** Perbaikan bug cepat atau penyesuaian minor (contoh: `2.2.01` rilis saat ini).
 
@@ -85,21 +85,46 @@ Repositori ini memberlakukan aturan wajib pada [AGENTS.md](AGENTS.md) dan [GEMIN
 - Setiap perubahan fitur utama, instalasi, API, atau arsitektur wajib memperbarui [README.md](README.md) dan [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - Perubahan antarmuka wajib mengikuti [DESIGN.md](DESIGN.md) serta standar aksesibilitas WCAG AA dan `antislop`.
 
+## Struktur Branch
+
+| Branch | Versi | Keterangan |
+| --- | --- | --- |
+| `main` (default) | `v2.2.01` (terbaru) | Rilis terbaru dengan Asisten Chat AI (`9router-go`, `9routerx`, Ollama, atau manual OpenAI), Guardrail Rp0, 11 aplikasi katalog resmi, Terminal TUI `bumiayu-hall-tui`, dan animasi halus gaya iOS. |
+| `v2-old` | `v2.1.00` | Arsip v2 sebelum integrasi Asisten Chat AI (Mode Kantor Keep-Alive, Katalog 3 aplikasi, safe-area iPhone, PWA Quick Actions). |
+| `v1-old` / `v1-stable` | `v1.0.00` | Arsip v1 stabil (launcher awal sebelum standalone app manager dan Mode Kantor Keep-Alive). |
+
 ## Cara Menjalankan
 
 ### 1. Instalasi Otomatis di Linux / Odroid C2 / STB HG680P (`systemd`)
-Script installer memasang Bumiayu Hall sekaligus menawarkan menu pilihan aplikasi katalog (**Senandung**, **Bugar**, **DompetMungil**):
+Script installer menjalankan pemindaian dependensi bergaya `apt` dengan konfirmasi transparan, wizard Asisten Chat AI (pilihan aktif atau nonaktif, engine `9router-go`, `9routerx`, `ollama`, atau `manual_openai`, serta mode akses `local`, `tailscale`, atau `publish`), pemasangan wrapper `bumiayu-hall-tui`, dan menu pilihan **11 aplikasi katalog resmi**:
 ```bash
 curl -fsSL https://raw.githubusercontent.com/faisalfa123/bumiayu-hall/main/deploy/install.sh | bash
 ```
-Untuk melewati menu aplikasi katalog (hanya memasang/memperbarui Bumiayu Hall):
+
+Untuk memperbarui instalasi yang sudah ada:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/faisalfa123/bumiayu-hall/main/deploy/install.sh | bash -s -- --skip-apps
+curl -fsSL https://raw.githubusercontent.com/faisalfa123/bumiayu-hall/main/deploy/install.sh | bash -s -- --update
 ```
 
-Untuk tetap memakai **v1.0.00 (arsip)**, gunakan branch `v1-stable`:
+Contoh penggunaan flag CLI:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/faisalfa123/bumiayu-hall/v1-stable/deploy/install.sh | bash
+# Hanya pasang/perbarui Bumiayu Hall tanpa Asisten Chat AI dan tanpa menu aplikasi katalog
+curl -fsSL https://raw.githubusercontent.com/faisalfa123/bumiayu-hall/main/deploy/install.sh | bash -s -- --no-ai --skip-apps
+
+# Aktifkan engine 9routerx dengan akses Tailscale/LAN tanpa menu aplikasi katalog
+curl -fsSL https://raw.githubusercontent.com/faisalfa123/bumiayu-hall/main/deploy/install.sh | bash -s -- --ai-engine=9routerx --bind-mode=tailscale --skip-apps
+
+# Simulasi tanpa mengubah sistem (dry-run)
+curl -fsSL https://raw.githubusercontent.com/faisalfa123/bumiayu-hall/main/deploy/install.sh | bash -s -- --dry-run
+```
+
+Untuk memasang versi arsip lama:
+```bash
+# Arsip v2.1.00 (tanpa Asisten Chat AI)
+curl -fsSL https://raw.githubusercontent.com/faisalfa123/bumiayu-hall/v2-old/deploy/install.sh | bash
+
+# Arsip v1.0.00 stabil (alias branch v1-stable tetap tersedia)
+curl -fsSL https://raw.githubusercontent.com/faisalfa123/bumiayu-hall/v1-old/deploy/install.sh | bash
 ```
 
 ### 2. Menjalankan Binary Rilis
@@ -134,6 +159,8 @@ cargo build --release
 ## Penggunaan Cepat
 - **Launcher & Mode Kantor:** Ketuk kartu aplikasi di tab **Home** untuk membuka di Mode Kantor (bisa di-minimize ke Mini-Dock). Gunakan tombol ikon kanan bawah pada kartu untuk membuka langsung di Tab Baru.
 - **Pasang & Update Aplikasi:** Buka tab **Katalog**, buka kunci **Admin** (sandi default awal: `admin123` di **Pengaturan > Akses Administrator**), lalu pilih aplikasi yang ingin dipasang atau diperbarui.
+- **Pengaturan AI, Bridge, Privasi, Akses Server & Dependensi (Web UI Admin):** Buka tab **Pengaturan**, gulir ke **Akses Administrator**, klik **Buka Kunci** (sandi default awal: `admin123`), lalu kelola panel **Kontrol Asisten, Bridge & Dependensi** (`Bridge & AI`, `Privasi & RAG`, `Akses Server`, `Update & Dependensi`, termasuk **Panduan Setup Cepat**, **Uji Koneksi Endpoint**, dan **Terapkan Binding & Restart Router**).
+- **Terminal TUI (SSH):** Jalankan `bumiayu-hall-tui` (atau `bumiayu-hall tui --db /etc/bumiayu-hall/hall.db`) untuk konfigurasi sinkron dengan Web UI (`c` toggle Chat AI, `b` ubah mode binding).
 - **Reverse Proxy & Mode Kantor:** Buka **Pengaturan > Reverse Proxy & Subdomain**, aktifkan domain (atau preset `sslip.io`), simpan, lalu gunakan **Terapkan & Reload Proxy** atau salin `Caddyfile`/`nginx.conf` yang sudah menyertakan header `frame-ancestors`.
 
 ## Aliran Kerja Aplikasi
@@ -155,7 +182,7 @@ flowchart TD
     Rollback["Auto-Rollback ke binary .bak"]
     Register["Daftarkan Tile ke config.yaml + Auto-Port"]
     Proxy["Reverse Proxy (Caddy/Nginx + frame-ancestors) atau Direct Port"]
-    Apps["Service Aplikasi: Senandung (:8989), Bugar (:8080), DompetMungil (:1100)"]
+    Apps["Service Aplikasi: 11 Aplikasi Katalog + 9router-go / 9routerx"]
     Office["Mode Kantor Keep-Alive (Iframe Pool maks 3 Normal / 2 Lite)"]
     Dock["Mini-Dock (Minimize tetap hidup di background)"]
 
@@ -177,7 +204,7 @@ Diagram lengkap (termasuk detail alur rollback dan deteksi mixed content) tersed
 
 ## Cara Uninstall
 
-### 1. Uninstall Aplikasi Katalog (Senandung, Bugar, DompetMungil, Custom)
+### 1. Uninstall Aplikasi Katalog (11 Aplikasi Resmi & Custom)
 
 **Lewat Web UI (disarankan):**
 1. Buka **Pengaturan > Akses Administrator** dan buka kunci **Admin**.
@@ -198,16 +225,24 @@ Data di `/var/lib/<slug>`, `/etc/bumiayu-apps/<slug>.env`, dan `/mnt/hdd1/<slug>
 
 ### 2. Uninstall Bumiayu Hall
 
-Perintah berikut menghentikan dan menghapus service serta binary **Bumiayu Hall**, sambil tetap menyimpan konfigurasi di `/etc/bumiayu-hall` dan seluruh aplikasi/data yang sudah terpasang:
+Perintah berikut menghentikan dan menghapus service serta binary **Bumiayu Hall**, wrapper Terminal TUI, sambil tetap menyimpan konfigurasi di `/etc/bumiayu-hall` dan seluruh aplikasi/data yang sudah terpasang:
 ```bash
 sudo systemctl stop bumiayu-hall.service 2>/dev/null || true
 sudo systemctl disable bumiayu-hall.service 2>/dev/null || true
 sudo rm -f /etc/systemd/system/bumiayu-hall.service
 sudo systemctl daemon-reload
-sudo rm -f /usr/local/bin/bumiayu-hall /usr/local/bin/bumiayu-hall.bak
+sudo rm -f /usr/local/bin/bumiayu-hall /usr/local/bin/bumiayu-hall.bak /usr/local/bin/bumiayu-hall-tui
 ```
 
-Opsional, jika ingin ikut menghapus konfigurasi, sandi Admin (`secrets.json`), dan cache ikon Bumiayu Hall:
+Opsional, jika Anda juga ingin menghentikan dan menghapus service router AI (`9router-go` atau `9routerx`):
+```bash
+sudo systemctl stop bumiayu-9router.service bumiayu-9routerx.service 2>/dev/null || true
+sudo systemctl disable bumiayu-9router.service bumiayu-9routerx.service 2>/dev/null || true
+sudo rm -f /etc/systemd/system/bumiayu-9router.service /etc/systemd/system/bumiayu-9routerx.service
+sudo systemctl daemon-reload
+```
+
+Opsional, jika ingin ikut menghapus konfigurasi, sandi Admin (`secrets.json`), database dan kunci enkripsi AI (`hall.db`, `hall.key`), serta cache ikon Bumiayu Hall:
 ```bash
 sudo rm -rf /etc/bumiayu-hall
 ```
