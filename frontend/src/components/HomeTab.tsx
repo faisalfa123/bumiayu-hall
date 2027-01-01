@@ -22,6 +22,7 @@ interface HomeTabProps {
   onOpenCatalog: () => void;
   onOpenSettings: () => void;
   onOpenChat: () => void;
+  chatAiEnabled?: boolean;
 }
 
 export function HomeTab({
@@ -43,6 +44,7 @@ export function HomeTab({
   onOpenCatalog,
   onOpenSettings,
   onOpenChat,
+  chatAiEnabled = true,
 }: HomeTabProps) {
   const [query, setQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState('all');
@@ -202,31 +204,64 @@ export function HomeTab({
       </section>
 
       <section aria-label="Pencarian dan filter kategori" className="flex flex-col gap-md">
-        <button
-          id="app-search"
-          type="button"
-          onClick={onOpenChat}
-          aria-label="Buka Asisten Bumiayu Hall atau cari aplikasi"
-          className="relative flex items-center justify-between w-full min-h-[44px] py-sm pl-lg pr-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline rounded-input text-left hover:border-light-primary dark:hover:border-dark-primary transition-colors duration-filter-switch ease-filter-switch"
-        >
-          <span className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
-            Cari aplikasi atau tanyakan sesuatu...
-          </span>
-          <span
-            className="inline-flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0 ml-sm"
-            aria-hidden="true"
+        {chatAiEnabled ? (
+          <button
+            id="app-search"
+            type="button"
+            onClick={onOpenChat}
+            aria-label="Buka Asisten Bumiayu Hall atau cari aplikasi"
+            className="ios-tap relative flex items-center justify-between w-full min-h-[44px] py-sm pl-lg pr-md bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline rounded-input text-left hover:border-light-primary dark:hover:border-dark-primary"
           >
-            <Search className="w-[18px] h-[18px]" />
-          </span>
-        </button>
+            <span className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+              Cari aplikasi atau tanyakan sesuatu...
+            </span>
+            <span
+              className="inline-flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant shrink-0 ml-sm"
+              aria-hidden="true"
+            >
+              <Search className="w-[18px] h-[18px]" />
+            </span>
+          </button>
+        ) : (
+          <div className="relative flex items-center w-full">
+            <label htmlFor="app-search" className="sr-only">
+              Cari aplikasi lokal
+            </label>
+            <input
+              id="app-search"
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Cari aplikasi terdaftar..."
+              className="w-full min-h-[44px] py-sm pl-lg pr-12 bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline rounded-input font-body text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:outline-none focus:border-light-primary dark:focus:border-dark-primary"
+            />
+            {query ? (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="Hapus pencarian"
+                className="ios-tap absolute right-0 inline-flex items-center justify-center min-w-[44px] min-h-[44px] text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
+              >
+                <X className="w-[18px] h-[18px]" aria-hidden="true" />
+              </button>
+            ) : (
+              <span
+                className="pointer-events-none absolute right-md inline-flex items-center justify-center text-light-on-surface-variant dark:text-dark-on-surface-variant"
+                aria-hidden="true"
+              >
+                <Search className="w-[18px] h-[18px]" />
+              </span>
+            )}
+          </div>
+        )}
 
-        {query && (
+        {query && !chatAiEnabled && (
           <button
             type="button"
             onClick={() => setQuery('')}
-            className="self-start inline-flex items-center gap-xs min-h-[36px] px-sm rounded-sm border border-light-outline dark:border-dark-outline font-label text-label-sm"
+            className="ios-tap self-start inline-flex items-center gap-xs min-h-[44px] px-md rounded-sm border border-light-outline dark:border-dark-outline font-label text-label-sm"
           >
-            <X className="w-3.5 h-3.5" aria-hidden="true" />
+            <X className="w-4 h-4" aria-hidden="true" />
             <span>Hapus filter</span>
           </button>
         )}

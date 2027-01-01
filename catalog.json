@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "updated_at": "2026-12-23",
+  "updated_at": "2027-01-01",
   "apps": [
     {
       "slug": "senandung",
@@ -74,6 +74,198 @@
         "DATA_DIR": "{DATA_DIR}"
       },
       "legacy_units": ["bumiayu-dompetmungil.service", "dompetmungil.service"],
+      "optional_deps": [],
+      "embeddable": true
+    },
+    {
+      "slug": "filebrowser",
+      "name": "FileBrowser",
+      "repo": "filebrowser/filebrowser",
+      "description": "Manajer berkas web ringan untuk mengunggah, mengunduh, dan mengatur folder server atau HDD eksternal.",
+      "category": "Utilitas",
+      "default_port": 8082,
+      "color": "#056687",
+      "checksum_asset": "*checksums.txt",
+      "archive_binary": "filebrowser",
+      "assets": {
+        "linux_arm64": ["linux-arm64-filebrowser.tar.gz"],
+        "linux_amd64": ["linux-amd64-filebrowser.tar.gz"]
+      },
+      "args": [
+        "-a", "{BIND_HOST}",
+        "-p", "{PORT}",
+        "-d", "{DATA_DIR}/filebrowser.db",
+        "-r", "{MEDIA_DIR}"
+      ],
+      "env": {},
+      "legacy_units": ["bumiayu-filebrowser.service", "filebrowser.service"],
+      "optional_deps": [],
+      "embeddable": true
+    },
+    {
+      "slug": "memos",
+      "name": "Memos",
+      "repo": "usememos/memos",
+      "description": "Aplikasi catatan pribadi ringan berbasis SQLite untuk ide, jurnal, dan daftar tugas keluarga.",
+      "category": "Produktivitas",
+      "default_port": 5230,
+      "color": "#076453",
+      "checksum_asset": "checksums.txt",
+      "archive_binary": "memos",
+      "assets": {
+        "linux_arm64": ["memos_*_linux_arm64.tar.gz"],
+        "linux_amd64": ["memos_*_linux_amd64.tar.gz"]
+      },
+      "args": [],
+      "env": {
+        "MEMOS_ADDR": "{BIND_HOST}",
+        "MEMOS_PORT": "{PORT}",
+        "MEMOS_DATA": "{DATA_DIR}"
+      },
+      "legacy_units": ["bumiayu-memos.service", "memos.service"],
+      "optional_deps": [],
+      "embeddable": true
+    },
+    {
+      "slug": "homebox",
+      "name": "Homebox",
+      "repo": "sysadminsmedia/homebox",
+      "description": "Sistem inventaris rumah tangga untuk mencatat aset, garansi, lokasi penyimpanan, dan perawatan barang.",
+      "category": "Rumah Tangga",
+      "default_port": 7745,
+      "color": "#874800",
+      "checksum_asset": "checksums.txt",
+      "archive_binary": "homebox",
+      "assets": {
+        "linux_arm64": ["homebox_Linux_arm64.tar.gz"],
+        "linux_amd64": ["homebox_Linux_x86_64.tar.gz"]
+      },
+      "args": [],
+      "env": {
+        "HBOX_WEB_HOST": "{BIND_HOST}",
+        "HBOX_WEB_PORT": "{PORT}",
+        "HBOX_STORAGE_DATA": "{DATA_DIR}"
+      },
+      "legacy_units": ["bumiayu-homebox.service", "homebox.service"],
+      "optional_deps": [],
+      "embeddable": true
+    },
+    {
+      "slug": "syncthing",
+      "name": "Syncthing",
+      "repo": "syncthing/syncthing",
+      "description": "Sinkronisasi berkas P2P antar HP, laptop, dan server lokal tanpa layanan cloud pihak ketiga.",
+      "category": "Utilitas",
+      "default_port": 8384,
+      "color": "#056687",
+      "checksum_asset": "sha256sum.txt*",
+      "archive_binary": "syncthing",
+      "assets": {
+        "linux_arm64": ["syncthing-linux-arm64-*.tar.gz"],
+        "linux_amd64": ["syncthing-linux-amd64-*.tar.gz"]
+      },
+      "args": [
+        "serve",
+        "--gui-address={BIND_HOST}:{PORT}",
+        "--home={DATA_DIR}"
+      ],
+      "env": {},
+      "legacy_units": ["bumiayu-syncthing.service", "syncthing.service"],
+      "optional_deps": [],
+      "embeddable": true
+    },
+    {
+      "slug": "beszel",
+      "name": "Beszel Hub",
+      "repo": "henrygd/beszel",
+      "description": "Pemantauan server ringan dengan riwayat CPU, memori, disk, dan suhu untuk perangkat SBC ARM64.",
+      "category": "Monitoring",
+      "default_port": 8090,
+      "color": "#076453",
+      "checksum_asset": "*checksums.txt",
+      "archive_binary": "beszel",
+      "assets": {
+        "linux_arm64": ["beszel_linux_arm64.tar.gz"],
+        "linux_amd64": ["beszel_linux_amd64.tar.gz"]
+      },
+      "args": [
+        "serve",
+        "--http", "{BIND_HOST}:{PORT}",
+        "--dir", "{DATA_DIR}"
+      ],
+      "env": {},
+      "legacy_units": ["bumiayu-beszel.service", "beszel.service"],
+      "optional_deps": [],
+      "embeddable": true
+    },
+    {
+      "slug": "gotify",
+      "name": "Gotify",
+      "repo": "gotify/server",
+      "description": "Server notifikasi push lokal untuk mengirim peringatan skrip, backup, atau perangkat rumah.",
+      "category": "Notifikasi",
+      "default_port": 8086,
+      "color": "#056687",
+      "archive_binary": "gotify-linux-*",
+      "assets": {
+        "linux_arm64": ["gotify-linux-arm64.zip"],
+        "linux_amd64": ["gotify-linux-amd64.zip"]
+      },
+      "args": [],
+      "env": {
+        "GOTIFY_SERVER_LISTENADDR": "{BIND_HOST}",
+        "GOTIFY_SERVER_PORT": "{PORT}",
+        "GOTIFY_DATABASE_CONNECTION": "{DATA_DIR}/gotify.db"
+      },
+      "legacy_units": ["bumiayu-gotify.service", "gotify.service"],
+      "optional_deps": [],
+      "embeddable": true
+    },
+    {
+      "slug": "fusion",
+      "name": "Fusion RSS",
+      "repo": "0x2E/fusion",
+      "description": "Pembaca berita RSS tenang berbasis SQLite tanpa iklan (sandi awal default: fusion).",
+      "category": "Berita",
+      "default_port": 8085,
+      "color": "#874800",
+      "checksum_asset": "checksums.txt",
+      "assets": {
+        "linux_arm64": ["fusion-linux-arm64"],
+        "linux_amd64": ["fusion-linux-amd64"]
+      },
+      "args": [],
+      "env": {
+        "HOST": "{BIND_HOST}",
+        "PORT": "{PORT}",
+        "FUSION_DB_PATH": "{DATA_DIR}/fusion.db",
+        "FUSION_PASSWORD": "fusion"
+      },
+      "legacy_units": ["bumiayu-fusion.service", "fusion.service"],
+      "optional_deps": [],
+      "embeddable": true
+    },
+    {
+      "slug": "9router-go",
+      "name": "9router-go",
+      "repo": "luqman-v1/9router-go",
+      "description": "Gateway router AI lokal single-binary Go (~42 MB RAM, port 20130) dengan fallback otomatis model gratis.",
+      "category": "Asisten AI",
+      "default_port": 20130,
+      "color": "#076453",
+      "checksum_asset": "SHA256SUMS.txt",
+      "assets": {
+        "linux_arm64": ["9router-go-linux-arm64"],
+        "linux_amd64": ["9router-go-linux-amd64"]
+      },
+      "args": [],
+      "env": {
+        "HOST": "{BIND_HOST}",
+        "BIND_ADDR": "{BIND_HOST}",
+        "PORT": "{PORT}",
+        "DATA_DIR": "{DATA_DIR}"
+      },
+      "legacy_units": ["bumiayu-9router.service", "9router-go.service"],
       "optional_deps": [],
       "embeddable": true
     }

@@ -35,6 +35,7 @@ interface SettingsTabProps {
   capsule?: SystemCapsule;
   systemInfo: SystemInfo | null;
   mastermindStatus?: MastermindConnectionStatus | null;
+  aiBindMode?: string;
   adminToken: string | null;
   jobLogs?: JobEvent[];
   isAdmin: boolean;
@@ -90,19 +91,24 @@ function ToggleSwitch({
         role="switch"
         aria-checked={checked}
         onClick={onToggle}
-        className={`shrink-0 relative inline-flex h-6 w-11 items-center rounded-pill border transition-colors duration-filter-switch ease-filter-switch focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary ${
-          checked
-            ? 'bg-light-primary dark:bg-dark-primary border-light-primary dark:border-dark-primary'
-            : 'bg-light-surface-container-high dark:bg-dark-surface-container-high border-light-outline-variant dark:border-dark-outline-variant'
-        }`}
+        className="ios-tap shrink-0 inline-flex items-center justify-center min-w-[44px] min-h-[44px] -mr-1.5 rounded-pill focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary"
       >
         <span
-          className={`inline-block h-4 w-4 rounded-full transition-transform duration-filter-switch ease-filter-switch ${
+          aria-hidden="true"
+          className={`relative inline-flex h-6 w-11 items-center rounded-pill border transition-colors duration-filter-switch ease-filter-switch ${
             checked
-              ? 'translate-x-6 bg-light-on-primary dark:bg-dark-on-primary'
-              : 'translate-x-1 bg-light-on-surface-variant dark:bg-dark-on-surface-variant'
+              ? 'bg-light-primary dark:bg-dark-primary border-light-primary dark:border-dark-primary'
+              : 'bg-light-surface-container-high dark:bg-dark-surface-container-high border-light-outline-variant dark:border-dark-outline-variant'
           }`}
-        />
+        >
+          <span
+            className={`inline-block h-4 w-4 rounded-full transition-transform duration-300 [transition-timing-function:cubic-bezier(0.32,0.72,0,1)] ${
+              checked
+                ? 'translate-x-6 bg-light-on-primary dark:bg-dark-on-primary'
+                : 'translate-x-1 bg-light-on-surface-variant dark:bg-dark-on-surface-variant'
+            }`}
+          />
+        </span>
       </button>
     </div>
   );
@@ -113,6 +119,7 @@ export function SettingsTab({
   capsule,
   systemInfo,
   mastermindStatus,
+  aiBindMode,
   adminToken,
   jobLogs = [],
   isAdmin,
@@ -261,7 +268,7 @@ export function SettingsTab({
   const lanIp = capsule?.lan_ip || systemInfo?.lan_ip;
   const ipDisplay = tailscaleIp || lanIp || window.location.hostname;
   const activePort = capsule?.active_port ?? systemInfo?.active_port ?? 1001;
-  const version = capsule?.version || systemInfo?.version || '0.11.00';
+  const version = capsule?.version || systemInfo?.version || '2.2.01';
 
   const generatedProxyConfig = useMemo(() => {
     const input = {
@@ -269,9 +276,10 @@ export function SettingsTab({
       scheme: rpScheme,
       hallPort: activePort,
       tiles: config.tiles,
+      aiRouterPort: aiBindMode === 'publish' ? 20130 : null,
     };
     return rpEngine === 'nginx' ? generateNginxConfig(input) : generateCaddyfile(input);
-  }, [rpDomain, rpScheme, rpEngine, activePort, config.tiles]);
+  }, [rpDomain, rpScheme, rpEngine, activePort, config.tiles, aiBindMode]);
 
   const categoryCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -522,7 +530,7 @@ export function SettingsTab({
   };
 
   const inputClass =
-    'w-full bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant rounded-input px-md py-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:outline-none focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary';
+    'w-full min-h-[44px] bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant rounded-input px-md py-sm font-body text-body-md text-light-on-surface dark:text-dark-on-surface placeholder:text-light-on-surface-variant dark:placeholder:text-dark-on-surface-variant focus:outline-none focus:border-light-primary dark:focus:border-dark-primary focus:ring-1 focus:ring-light-primary dark:focus:ring-dark-primary';
 
   return (
     <main className="flex flex-col gap-section-gap pb-4">
@@ -741,7 +749,7 @@ export function SettingsTab({
                     id="webapp-cat-select"
                     value={appCategory}
                     onChange={(e) => setAppCategory(e.target.value)}
-                    className="flex-1 bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant rounded-input px-md py-sm font-label text-label-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary dark:focus:border-dark-primary"
+                    className="flex-1 min-h-[44px] bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant rounded-input px-md py-sm font-label text-label-sm text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary dark:focus:border-dark-primary"
                   >
                     <option value="Server Lokal">Server Lokal</option>
                     <option value="Server MA">Server MA</option>
@@ -750,7 +758,7 @@ export function SettingsTab({
 
                   <button
                     type="submit"
-                    className="cel-card shrink-0 inline-flex items-center justify-center gap-xs min-h-[40px] px-lg py-sm rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary active:translate-y-[2px] transition-[transform,colors] duration-press ease-press"
+                    className="ios-tap cel-card shrink-0 inline-flex items-center justify-center gap-xs min-h-[44px] px-lg py-sm rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary dark:focus-visible:ring-dark-primary"
                   >
                     <Plus className="w-4 h-4" aria-hidden="true" />
                     <span>Tambah</span>
@@ -765,7 +773,7 @@ export function SettingsTab({
               type="button"
               onClick={handleSync}
               disabled={syncing}
-              className="cel-card inline-flex items-center gap-xs min-h-[38px] px-md py-1.5 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-primary dark:text-dark-primary active:translate-y-[1px] disabled:opacity-60"
+              className="ios-tap cel-card inline-flex items-center gap-xs min-h-[44px] px-md py-1.5 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-primary dark:text-dark-primary disabled:opacity-60"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`}
@@ -778,7 +786,7 @@ export function SettingsTab({
               type="button"
               onClick={handleRefreshIcons}
               disabled={refreshingIcons}
-              className="cel-card inline-flex items-center gap-xs min-h-[38px] px-md py-1.5 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface active:translate-y-[1px] disabled:opacity-60"
+              className="ios-tap cel-card inline-flex items-center gap-xs min-h-[44px] px-md py-1.5 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface disabled:opacity-60"
             >
               <RefreshCw
                 className={`w-3.5 h-3.5 ${refreshingIcons ? 'animate-spin' : ''}`}
@@ -813,7 +821,7 @@ export function SettingsTab({
                       type="button"
                       onClick={() => handleRemoveTile(t.id)}
                       aria-label={`Kurangi ${t.name}`}
-                      className="shrink-0 inline-flex items-center justify-center w-9 h-9 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-tertiary dark:hover:text-dark-tertiary hover:border-light-tertiary dark:hover:border-dark-tertiary active:scale-[0.92] transition-[transform,colors] duration-press"
+                      className="ios-tap shrink-0 inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-tertiary dark:hover:text-dark-tertiary hover:border-light-tertiary dark:hover:border-dark-tertiary"
                     >
                       <Minus className="w-4 h-4" aria-hidden="true" />
                     </button>
@@ -859,7 +867,7 @@ export function SettingsTab({
                       key={eng}
                       type="button"
                       onClick={() => setRpEngine(eng)}
-                      className={`min-h-[38px] rounded-input font-label text-label-sm border transition-colors ${
+                      className={`ios-tap min-h-[44px] rounded-input font-label text-label-sm border transition-colors ${
                         rpEngine === eng
                           ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary border-light-primary dark:border-dark-primary'
                           : 'bg-light-surface dark:bg-dark-surface text-light-on-surface-variant dark:text-dark-on-surface-variant border-light-outline-variant dark:border-dark-outline-variant'
@@ -881,7 +889,7 @@ export function SettingsTab({
                       key={sch}
                       type="button"
                       onClick={() => setRpScheme(sch)}
-                      className={`min-h-[38px] rounded-input font-label text-label-sm border transition-colors ${
+                      className={`ios-tap min-h-[44px] rounded-input font-label text-label-sm border transition-colors ${
                         rpScheme === sch
                           ? 'bg-light-secondary text-light-on-secondary dark:bg-dark-secondary dark:text-dark-on-secondary border-light-secondary dark:border-dark-secondary'
                           : 'bg-light-surface dark:bg-dark-surface text-light-on-surface-variant dark:text-dark-on-surface-variant border-light-outline-variant dark:border-dark-outline-variant'
@@ -1079,7 +1087,7 @@ export function SettingsTab({
             <button
               type="button"
               onClick={onLockAdmin}
-              className="px-md py-1 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface active:scale-95"
+              className="ios-tap min-h-[44px] px-md py-1 rounded-pill bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface dark:text-dark-on-surface"
             >
               Kunci Kembali
             </button>
@@ -1104,12 +1112,12 @@ export function SettingsTab({
                     value={adminPassword}
                     onChange={(e) => setAdminPassword(e.target.value)}
                     placeholder="Sandi Admin..."
-                    className={inputClass}
+                    className={`${inputClass} min-h-[44px]`}
                   />
                 </div>
                 <button
                   type="submit"
-                  className="cel-card shrink-0 inline-flex items-center gap-xs min-h-[42px] px-lg py-sm rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm active:translate-y-[1px]"
+                  className="ios-tap cel-card shrink-0 inline-flex items-center gap-xs min-h-[44px] px-lg py-sm rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
                 >
                   <ShieldCheck className="w-4 h-4" aria-hidden="true" />
                   <span>Buka Kunci</span>
@@ -1129,13 +1137,13 @@ export function SettingsTab({
                   setShowResetBox((s) => !s);
                   setResetMsg('');
                 }}
-                className="font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline"
+                className="inline-flex items-center min-h-[44px] font-label text-label-sm text-light-primary dark:text-dark-primary hover:underline text-left"
               >
                 Lupa Sandi? Reset dengan 3 Pertanyaan Verifikasi
               </button>
 
               {showResetBox && (
-                <div className="mt-md p-md rounded-input bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-sm">
+                <div className="animate-ios-tab-enter mt-md p-md rounded-input bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-sm">
                   {!recoveryConfigured ? (
                     <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant leading-relaxed">
                       3 pertanyaan verifikasi belum diatur oleh Admin. Jika ini instalasi baru,
@@ -1169,7 +1177,7 @@ export function SettingsTab({
                               setRecoveryAnswers(next);
                             }}
                             placeholder="Jawaban Anda..."
-                            className={inputClass}
+                            className={`${inputClass} min-h-[44px]`}
                           />
                         </div>
                       ))}
@@ -1186,7 +1194,7 @@ export function SettingsTab({
                           value={resetNewPwd}
                           onChange={(e) => setResetNewPwd(e.target.value)}
                           placeholder="Minimal 4 karakter"
-                          className={inputClass}
+                          className={`${inputClass} min-h-[44px]`}
                         />
                       </div>
                       <button
@@ -1212,7 +1220,7 @@ export function SettingsTab({
                             setResetMsg(data.error || 'Gagal mereset sandi.');
                           }
                         }}
-                        className="cel-card w-full min-h-[40px] rounded-pill bg-light-tertiary text-light-on-tertiary dark:bg-dark-tertiary dark:text-dark-on-tertiary font-label text-label-sm"
+                        className="ios-tap cel-card w-full min-h-[44px] rounded-pill bg-light-tertiary text-light-on-tertiary dark:bg-dark-tertiary dark:text-dark-on-tertiary font-label text-label-sm"
                       >
                         Reset Sandi Admin
                       </button>
@@ -1271,7 +1279,7 @@ export function SettingsTab({
                     value={mmUrl}
                     onChange={(e) => setMmUrl(e.target.value)}
                     placeholder="https://127.0.0.1:8443"
-                    className={`${inputClass} font-mono text-telemetry-mono-sm`}
+                    className={`${inputClass} min-h-[44px] font-mono text-telemetry-mono-sm`}
                   />
                 </div>
                 <div>
@@ -1287,24 +1295,24 @@ export function SettingsTab({
                     value={mmToken}
                     onChange={(e) => setMmToken(e.target.value)}
                     placeholder="Token Mastermind..."
-                    className={`${inputClass} font-mono text-telemetry-mono-sm`}
+                    className={`${inputClass} min-h-[44px] font-mono text-telemetry-mono-sm`}
                   />
                 </div>
-                <label className="flex items-center gap-sm font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <label className="flex items-center gap-sm min-h-[44px] font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant cursor-pointer">
                   <input
                     type="checkbox"
                     checked={mmInsecure}
                     onChange={(e) => setMmInsecure(e.target.checked)}
-                    className="rounded border-light-outline-variant dark:border-dark-outline-variant"
+                    className="w-4 h-4 shrink-0 rounded border-light-outline-variant dark:border-dark-outline-variant"
                   />
                   <span>Izinkan sertifikat TLS self-signed</span>
                 </label>
-                <label className="flex items-center gap-sm font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <label className="flex items-center gap-sm min-h-[44px] font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant cursor-pointer">
                   <input
                     type="checkbox"
                     checked={mmLocalScan}
                     onChange={(e) => setMmLocalScan(e.target.checked)}
-                    className="rounded border-light-outline-variant dark:border-dark-outline-variant"
+                    className="w-4 h-4 shrink-0 rounded border-light-outline-variant dark:border-dark-outline-variant"
                   />
                   <span>Aktifkan deteksi port web lokal saat sinkronisasi</span>
                 </label>
@@ -1339,7 +1347,7 @@ export function SettingsTab({
                       setTestingMm(false);
                     }
                   }}
-                  className="cel-card min-h-[38px] px-md py-1.5 rounded-pill bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm disabled:opacity-50"
+                  className="ios-tap cel-card min-h-[44px] px-md py-1.5 rounded-pill bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm disabled:opacity-50"
                 >
                   {testingMm ? 'Menguji...' : 'Test Koneksi'}
                 </button>
@@ -1359,7 +1367,7 @@ export function SettingsTab({
                         : 'Gagal menyimpan konfigurasi Mastermind.'
                     );
                   }}
-                  className="cel-card min-h-[38px] px-md py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
+                  className="ios-tap cel-card min-h-[44px] px-md py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
                 >
                   Simpan Koneksi
                 </button>
@@ -1376,7 +1384,7 @@ export function SettingsTab({
                 <button
                   type="button"
                   onClick={() => setPwdRole('admin')}
-                  className={`px-md py-1 rounded-pill font-label text-label-sm border ${
+                  className={`ios-tap min-h-[44px] px-lg py-1 rounded-pill font-label text-label-sm border ${
                     pwdRole === 'admin'
                       ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary border-light-primary dark:border-dark-primary'
                       : 'bg-light-surface dark:bg-dark-surface border-light-outline-variant dark:border-dark-outline-variant'
@@ -1387,7 +1395,7 @@ export function SettingsTab({
                 <button
                   type="button"
                   onClick={() => setPwdRole('root')}
-                  className={`px-md py-1 rounded-pill font-label text-label-sm border ${
+                  className={`ios-tap min-h-[44px] px-lg py-1 rounded-pill font-label text-label-sm border ${
                     pwdRole === 'root'
                       ? 'bg-light-tertiary text-light-on-tertiary dark:bg-dark-tertiary dark:text-dark-on-tertiary border-light-tertiary dark:border-dark-tertiary'
                       : 'bg-light-surface dark:bg-dark-surface border-light-outline-variant dark:border-dark-outline-variant'
@@ -1410,7 +1418,7 @@ export function SettingsTab({
                     value={curPwd}
                     onChange={(e) => setCurPwd(e.target.value)}
                     placeholder="Sandi lama"
-                    className={inputClass}
+                    className={`${inputClass} min-h-[44px]`}
                   />
                 </div>
                 <div>
@@ -1426,14 +1434,14 @@ export function SettingsTab({
                     value={newPwd}
                     onChange={(e) => setNewPwd(e.target.value)}
                     placeholder="Minimal 4 karakter"
-                    className={inputClass}
+                    className={`${inputClass} min-h-[44px]`}
                   />
                 </div>
               </div>
               <button
                 type="button"
                 onClick={handleChangePassword}
-                className="cel-card min-h-[38px] px-lg py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
+                className="ios-tap cel-card min-h-[44px] px-lg py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
               >
                 Simpan Sandi Baru
               </button>
@@ -1469,7 +1477,7 @@ export function SettingsTab({
                       setSetupQuestions(next);
                     }}
                     placeholder={`Pertanyaan ${idx + 1}`}
-                    className={inputClass}
+                    className={`${inputClass} min-h-[44px]`}
                   />
                   <input
                     aria-label={`Jawaban pertanyaan ${idx + 1}`}
@@ -1485,7 +1493,7 @@ export function SettingsTab({
                       setSetupAnswers(next);
                     }}
                     placeholder={`Jawaban mudah diingat #${idx + 1}`}
-                    className={inputClass}
+                    className={`${inputClass} min-h-[44px]`}
                   />
                 </div>
               ))}
@@ -1515,7 +1523,7 @@ export function SettingsTab({
                     flash(await res.text());
                   }
                 }}
-                className="cel-card min-h-[38px] px-lg py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
+                className="ios-tap cel-card min-h-[44px] px-lg py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
               >
                 Simpan 3 Pertanyaan
               </button>
@@ -1534,7 +1542,7 @@ export function SettingsTab({
                 type="button"
                 aria-expanded={showYaml}
                 onClick={() => setShowYaml((s) => !s)}
-                className="w-full flex items-center justify-between font-card text-card-title text-light-on-surface dark:text-dark-on-surface py-xs"
+                className="ios-tap w-full min-h-[44px] flex items-center justify-between font-card text-card-title text-light-on-surface dark:text-dark-on-surface py-xs"
               >
                 <span>Editor YAML Lanjutan (config.yaml)</span>
                 {showYaml ? (
@@ -1544,7 +1552,7 @@ export function SettingsTab({
                 )}
               </button>
               {showYaml && (
-                <div className="mt-sm space-y-sm">
+                <div className="animate-ios-tab-enter mt-sm space-y-sm">
                   {yamlError && (
                     <p className="font-body text-card-subtitle text-light-tertiary dark:text-dark-tertiary">
                       {yamlError}
@@ -1563,7 +1571,7 @@ export function SettingsTab({
                   <button
                     type="button"
                     onClick={handleSaveYaml}
-                    className="cel-card inline-flex items-center gap-xs min-h-[38px] px-lg py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
+                    className="ios-tap cel-card inline-flex items-center gap-xs min-h-[44px] px-lg py-1.5 rounded-pill bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
                   >
                     <Save className="w-4 h-4" aria-hidden="true" />
                     <span>Simpan YAML</span>

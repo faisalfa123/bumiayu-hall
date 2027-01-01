@@ -156,6 +156,14 @@ pub fn build_app(state: AppState) -> Router {
             axum::routing::put(v2_api::admin_update_ai_settings_handler),
         )
         .route(
+            "/api/v2/admin/ai/test-connection",
+            post(v2_api::admin_test_connection_handler),
+        )
+        .route(
+            "/api/v2/admin/ai/apply-bind",
+            post(v2_api::admin_apply_bind_handler),
+        )
+        .route(
             "/api/v2/admin/ai/models",
             post(v2_api::admin_upsert_model_handler),
         )
@@ -299,8 +307,106 @@ fn handle_cli_subcommand(args: &[String]) -> Option<Result<(), String>> {
             }
             Some(Ok(()))
         }
+        "init-ai" => {
+            Some(run_init_ai_cli(&args[1..]))
+        }
         _ => None,
     }
+}
+
+fn parse_flag_value(args: &[String], flag: &str) -> Option<String> {
+    let mut i = 0;
+    let prefix = format!("{flag}=");
+    while i < args.len() {
+        if args[i] == flag && i + 1 < args.len() {
+            return Some(args[i + 1].clone());
+        }
+        if let Some(rest) = args[i].strip_prefix(&prefix) {
+            return Some(rest.to_string());
+        }
+        i += 1;
+    }
+    None
+}
+
+fn run_init_ai_cli(args: &[String]) -> Result<(), String> {
+    let db_path = db::resolve_db_path(parse_db_arg(args));
+    let hall_db = db::HallDb::open(db_path.clone())?;
+    let current = hall_db.get_ai_settings()?;
+
+    let enabled = match parse_flag_value(args, "--enabled") {
+        Some(v) => matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "ya" | "on"
+        ),
+        None => current.chat_ai_enabled,
+    };
+    let engine = parse_flag_value(args, "--engine").unwrap_or_else(|| {
+        if enabled {
+            current.ai_engine_kind.clone()
+        } else {
+            "none".to_string()
+        }
+    });
+    let bind_mode =
+        parse_flag_value(args, "--bind-mode").unwrap_or_else(|| current.ai_bind_mode.clone());
+    let bind_host =
+        parse_flag_value(args, "--bind-host").unwrap_or_else(|| current.ai_bind_host.clone());
+
+    let after_opt = hall_db.save_ai_options(enabled, &engine, &bind_mode, &bind_host)?;
+
+    let router_url = parse_flag_value(args, "--router-url")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| match after_opt.ai_engine_kind.as_str() {
+            "9routerx" => "http://127.0.0.1:20128/v1".to_string(),
+            "ollama" => "http://127.0.0.1:11434/v1".to_string(),
+            _ => current.router_base_url.clone(),
+        });
+    let publish_domain = parse_flag_value(args, "--publish-domain")
+        .unwrap_or_else(|| current.publish_domain.clone());
+    let access_mode = match after_opt.ai_bind_mode.as_str() {
+        "publish" => "publish".to_string(),
+        _ => current.server_access_mode.clone(),
+    };
+
+    let final_settings = hall_db.save_ai_settings(
+        &router_url,
+        None,
+        false,
+        current.hybrid_direct_fallback,
+        current.auto_switch_threshold_pct,
+        current.per_user_rpm_limit,
+        current.zero_id_enabled,
+        current.medical_web_search_enabled,
+        &access_mode,
+        &publish_domain,
+    )?;
+
+    if !publish_domain.trim().is_empty() {
+        let explicit_cfg = parse_flag_value(args, "--config");
+        let cfg_path = explicit_cfg
+            .clone()
+            .unwrap_or_else(|| "config.yaml".to_string());
+        if explicit_cfg.is_some() || std::path::Path::new(&cfg_path).exists() {
+            let mut cfg = load_or_create_config(&cfg_path);
+            if after_opt.ai_bind_mode == "publish" {
+                cfg.reverse_proxy.enabled = true;
+            }
+            cfg.reverse_proxy.base_domain = publish_domain.trim().to_string();
+            let _ = save_config(&cfg_path, &cfg);
+        }
+    }
+
+    println!(
+        "init-ai selesai di {}: enabled={}, engine={}, bind_mode={}, bind_host={}, router_url={}",
+        db_path.display(),
+        final_settings.chat_ai_enabled,
+        final_settings.ai_engine_kind,
+        final_settings.ai_bind_mode,
+        final_settings.ai_bind_host,
+        final_settings.router_base_url
+    );
+    Ok(())
 }
 
 #[tokio::main]
@@ -523,6 +629,20 @@ async fn mobile_dashboard_handler(State(state): State<AppState>) -> impl IntoRes
         })
         .collect();
 
+    let ai_cfg = state.hall_db.get_ai_settings().ok();
+    let server_access_mode = ai_cfg
+        .as_ref()
+        .map(|s| s.server_access_mode.clone())
+        .unwrap_or_else(|| "private".to_string());
+    let chat_ai_enabled = ai_cfg
+        .as_ref()
+        .map(|s| s.chat_ai_enabled && s.ai_engine_kind != "none")
+        .unwrap_or(true);
+    let ai_bind_mode = ai_cfg
+        .as_ref()
+        .map(|s| s.ai_bind_mode.clone())
+        .unwrap_or_else(|| "local".to_string());
+
     Json(serde_json::json!({
         "mastermind": {
             "status": if mm_status.is_empty() { "token_missing" } else { &mm_status },
@@ -530,7 +650,9 @@ async fn mobile_dashboard_handler(State(state): State<AppState>) -> impl IntoRes
             "stale": mm_stale,
         },
         "reverse_proxy": cfg.reverse_proxy,
-        "server_access_mode": state.hall_db.get_ai_settings().map(|s| s.server_access_mode).unwrap_or_else(|_| "private".to_string()),
+        "server_access_mode": server_access_mode,
+        "chat_ai_enabled": chat_ai_enabled,
+        "ai_bind_mode": ai_bind_mode,
         "office": cfg.office,
         "manager_env": state.manager_env,
         "system_capsule": {
@@ -872,6 +994,56 @@ async fn sync_mastermind_once(state: &AppState) {
     }
 }
 
+fn build_monogram_svg(slug: &str) -> Vec<u8> {
+    let clean_slug: String = slug
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let initials: String = clean_slug
+        .split(['-', '_'])
+        .filter(|p| !p.is_empty())
+        .filter_map(|p| p.chars().next())
+        .take(2)
+        .collect::<String>()
+        .to_ascii_uppercase();
+    let label = if initials.is_empty() {
+        "BH".to_string()
+    } else if initials.len() == 1 {
+        let second = clean_slug
+            .chars()
+            .nth(1)
+            .map(|c| c.to_ascii_uppercase())
+            .unwrap_or(' ');
+        format!("{}{}", initials, second).trim().to_string()
+    } else {
+        initials
+    };
+    const PALETTE: [&str; 3] = ["#076453", "#056687", "#874800"];
+    let sum: usize = clean_slug.bytes().map(|b| b as usize).sum();
+    let bg = PALETTE[sum % PALETTE.len()];
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" width=\"64\" height=\"64\"><rect width=\"64\" height=\"64\" rx=\"16\" fill=\"{bg}\"/><text x=\"32\" y=\"39\" text-anchor=\"middle\" font-family=\"system-ui,-apple-system,sans-serif\" font-size=\"24\" font-weight=\"700\" fill=\"#ffffff\">{label}</text></svg>"
+    )
+    .into_bytes()
+}
+
+fn monogram_icon_response(slug: &str) -> axum::response::Response {
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "image/svg+xml".to_string()),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; style-src 'unsafe-inline'".to_string(),
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::CACHE_CONTROL, "no-cache".to_string()),
+        ],
+        build_monogram_svg(slug),
+    )
+        .into_response()
+}
+
 async fn app_icon_handler(
     State(state): State<AppState>,
     Path(slug): Path<String>,
@@ -879,12 +1051,7 @@ async fn app_icon_handler(
     let (target_url, insecure_tls) = {
         let cfg = state.config.read().await;
         let Some(tile) = cfg.tiles.iter().find(|t| t.slug == slug) else {
-            return (
-                StatusCode::NOT_FOUND,
-                [(header::CACHE_CONTROL, "no-cache")],
-                Vec::<u8>::new(),
-            )
-                .into_response();
+            return monogram_icon_response(&slug);
         };
         (tile.target_url.clone(), cfg.mastermind_insecure_tls)
     };
@@ -908,12 +1075,7 @@ async fn app_icon_handler(
             icon.bytes,
         )
             .into_response(),
-        None => (
-            StatusCode::NOT_FOUND,
-            [(header::CACHE_CONTROL, "no-cache")],
-            Vec::<u8>::new(),
-        )
-            .into_response(),
+        None => monogram_icon_response(&slug),
     }
 }
 
@@ -1462,6 +1624,7 @@ async fn v2_add_custom_catalog_handler(
         default_port: payload.default_port,
         color: "#076453".to_string(),
         checksum_asset: Some("checksums.txt".to_string()),
+        archive_binary: None,
         assets: catalog::CatalogAssets {
             linux_arm64: if payload.arm64_asset.trim().is_empty() {
                 Vec::new()
@@ -1656,11 +1819,22 @@ async fn v2_proxy_apply_handler(
         return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({ "ok": false, "error": "Unauthorized" }))).into_response();
     }
     let cfg = state.config.read().await.clone();
-    let res = proxy_apply::apply_and_reload_proxy(
+    let ai_router_upstream = state.hall_db.get_ai_settings().ok().and_then(|s| {
+        if !s.chat_ai_enabled || (s.ai_bind_mode != "publish" && s.server_access_mode != "publish") {
+            return None;
+        }
+        match s.ai_engine_kind.as_str() {
+            "9router_go" => Some(("9router", 20130u16)),
+            "9routerx" => Some(("9router", 20128u16)),
+            _ => None,
+        }
+    });
+    let res = proxy_apply::apply_and_reload_proxy_with_ai(
         &cfg,
         state.active_port,
         state.manager_env.has_systemd,
         state.manager_env.is_root,
+        ai_router_upstream,
     );
     let status = if res.ok {
         StatusCode::OK
@@ -1898,7 +2072,7 @@ mod tests {
         let cat_json: serde_json::Value = cat_resp.json().await.unwrap();
         assert_eq!(cat_json["environment"]["mode"], "safe_readonly");
         let apps = cat_json["apps"].as_array().unwrap();
-        assert_eq!(apps.len(), 3);
+        assert_eq!(apps.len(), 11);
         let bugar = apps.iter().find(|a| a["slug"] == "bugar").unwrap();
         assert_eq!(bugar["arch_compatible"], false);
 
@@ -2006,6 +2180,18 @@ mod tests {
             let res = client.get(format!("{base}{path}")).send().await.unwrap();
             assert_eq!(res.status(), reqwest::StatusCode::UNAUTHORIZED, "GET {path}");
         }
+        for (path, body) in [
+            ("/api/v2/admin/ai/test-connection", serde_json::json!({})),
+            ("/api/v2/admin/ai/apply-bind", serde_json::json!({ "ai_bind_mode": "local" })),
+        ] {
+            let res = client
+                .post(format!("{base}{path}"))
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), reqwest::StatusCode::UNAUTHORIZED, "POST {path}");
+        }
 
         // 2. White-label status never exposes provider/model/router identifiers
         let st_text = client
@@ -2092,6 +2278,114 @@ mod tests {
             .unwrap();
         assert_eq!(rf_res["red_flag"]["severity"], "critical");
         assert!(rf_res["disclaimer"].as_str().unwrap().contains("bukan diagnosis"));
+    }
+
+    #[tokio::test]
+    async fn test_v2201_ai_off_icon_fallback_and_proxy_block() {
+        let (base, admin_token, cfg_arc, hall_db) = spawn_test_server_full().await;
+        let client = Client::new();
+
+        // 1. Icon handler returns 200 image/svg+xml monogram for unregistered slug
+        let icon_resp = client
+            .get(format!("{base}/api/apps/senandung/icon"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(icon_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            icon_resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("image/svg+xml")
+        );
+        let svg_body = icon_resp.text().await.unwrap();
+        assert!(svg_body.contains("<svg") && svg_body.contains("SE"));
+
+        // 2. Disable Chat AI -> status Nonaktif, chat returns ai_called=false, dashboard reflects false
+        hall_db
+            .save_ai_options(false, "none", "local", "127.0.0.1")
+            .unwrap();
+        let st_json: serde_json::Value = client
+            .get(format!("{base}/api/v2/chat/status"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(st_json["status"], "Nonaktif");
+        assert_eq!(st_json["chat_ai_enabled"], false);
+
+        let chat_json: serde_json::Value = client
+            .post(format!("{base}/api/v2/chat"))
+            .json(&serde_json::json!({ "message": "halo" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(chat_json["ai_called"], false);
+        assert_eq!(chat_json["status_label"], "Nonaktif");
+
+        let dash_json: serde_json::Value = client
+            .get(format!("{base}/api/v1/mobile/dashboard"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(dash_json["chat_ai_enabled"], false);
+        assert_eq!(dash_json["ai_bind_mode"], "local");
+
+        // 3. Re-enable with 9router_go + publish -> proxy apply preview emits 9router.<domain>
+        hall_db
+            .save_ai_options(true, "9router_go", "publish", "127.0.0.1")
+            .unwrap();
+        {
+            let mut cfg = cfg_arc.write().await;
+            cfg.reverse_proxy.enabled = true;
+            cfg.reverse_proxy.base_domain = "rumah.id".to_string();
+        }
+        let apply_j: serde_json::Value = client
+            .post(format!("{base}/api/v2/proxy/apply"))
+            .header("X-Admin-Token", &admin_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(apply_j["preview"].as_str().unwrap().contains("9router.rumah.id"));
+        assert!(apply_j["preview"].as_str().unwrap().contains("127.0.0.1:20130"));
+
+        // 4. Direct unit check: duplicate 9router tile is skipped in both Caddy and Nginx
+        let mut cfg_dup = cfg_arc.read().await.clone();
+        cfg_dup.tiles.push(TileItem {
+            id: "r1".to_string(),
+            name: "9Router".to_string(),
+            slug: "9router-go".to_string(),
+            target_url: "http://127.0.0.1:20130".to_string(),
+            public_url: None,
+            icon: "app".to_string(),
+            icon_url: None,
+            color: "#076453".to_string(),
+            size: config::TileSize::Medium,
+            category: "Asisten AI".to_string(),
+            open_mode: None,
+            managed_by: Some("hall".to_string()),
+        });
+        let caddy_dup = proxy_apply::generate_caddyfile_with_ai(&cfg_dup, 1001, Some(("9router", 20130)));
+        assert!(!caddy_dup.contains("9router.rumah.id"));
+        let nginx_ai = proxy_apply::generate_nginx_config_with_ai(
+            &*cfg_arc.read().await,
+            1001,
+            Some(("9router", 20128)),
+        );
+        assert!(nginx_ai.contains("server_name 9router.rumah.id;"));
+        assert!(nginx_ai.contains("http://127.0.0.1:20128"));
     }
 
     #[tokio::test]

@@ -209,6 +209,58 @@ impl TuiState {
                     "Konfirmasi rencana pemasangan paket kurang? Tekan y (lanjut) atau n (batal)."
                         .to_string();
             }
+            KeyCode::Char('c') if self.tab == 0 => {
+                if let Ok(s) = self.db.get_ai_settings() {
+                    let next_enabled = !s.chat_ai_enabled;
+                    let next_engine = if next_enabled && s.ai_engine_kind == "none" {
+                        "9router_go"
+                    } else {
+                        &s.ai_engine_kind
+                    };
+                    match self.db.save_ai_options(
+                        next_enabled,
+                        next_engine,
+                        &s.ai_bind_mode,
+                        &s.ai_bind_host,
+                    ) {
+                        Ok(updated) => {
+                            self.status_msg = format!(
+                                "Chat AI: {} (engine: {}).",
+                                if updated.chat_ai_enabled {
+                                    "AKTIF"
+                                } else {
+                                    "NONAKTIF"
+                                },
+                                updated.ai_engine_kind
+                            );
+                        }
+                        Err(e) => self.status_msg = e,
+                    }
+                }
+            }
+            KeyCode::Char('b') if self.tab == 0 => {
+                if let Ok(s) = self.db.get_ai_settings() {
+                    let (next_mode, next_host) = match s.ai_bind_mode.as_str() {
+                        "local" => ("tailscale", "0.0.0.0"),
+                        "tailscale" => ("publish", "127.0.0.1"),
+                        _ => ("local", "127.0.0.1"),
+                    };
+                    match self.db.save_ai_options(
+                        s.chat_ai_enabled,
+                        &s.ai_engine_kind,
+                        next_mode,
+                        next_host,
+                    ) {
+                        Ok(updated) => {
+                            self.status_msg = format!(
+                                "Bind Mode AI diubah ke {} ({}). Terapkan restart router via Web UI atau systemd.",
+                                updated.ai_bind_mode, updated.ai_bind_host
+                            );
+                        }
+                        Err(e) => self.status_msg = e,
+                    }
+                }
+            }
             KeyCode::Char('m') if self.tab == 0 => {
                 // Toggle hybrid direct fallback
                 if let Ok(s) = self.db.get_ai_settings() {
@@ -446,15 +498,22 @@ fn draw_ui(f: &mut Frame, state: &mut TuiState) {
 fn draw_ai_tab(f: &mut Frame, area: Rect, state: &mut TuiState) {
     let split = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(7), Constraint::Min(6)])
+        .constraints([Constraint::Length(8), Constraint::Min(6)])
         .split(area);
 
     let s = state.db.get_ai_settings().ok();
     let settings_lines = match s {
         Some(cfg) => vec![
-            Line::from(format!("[1] Endpoint 9router-go : {}", cfg.router_base_url)),
             Line::from(format!(
-                "[2] API Key 9router-go  : {}",
+                "[c] Chat AI: {}   |   Engine: {}   |   [b] Bind Mode: {} ({})",
+                if cfg.chat_ai_enabled { "AKTIF" } else { "NONAKTIF" },
+                cfg.ai_engine_kind,
+                cfg.ai_bind_mode,
+                cfg.ai_bind_host
+            )),
+            Line::from(format!("[1] Endpoint Router AI : {}", cfg.router_base_url)),
+            Line::from(format!(
+                "[2] API Key Router AI  : {}",
                 if cfg.router_api_key_enc.is_empty() {
                     "(belum diisi)"
                 } else {
@@ -462,7 +521,7 @@ fn draw_ai_tab(f: &mut Frame, area: Rect, state: &mut TuiState) {
                 }
             )),
             Line::from(format!(
-                "[3] Ambang Auto-Switch  : {}%   |   [4] Rate Limit: {} req/menit",
+                "[3] Ambang Auto-Switch : {}%   |   [4] Rate Limit: {} req/menit",
                 cfg.auto_switch_threshold_pct, cfg.per_user_rpm_limit
             )),
             Line::from(format!(
@@ -476,7 +535,7 @@ fn draw_ai_tab(f: &mut Frame, area: Rect, state: &mut TuiState) {
     let top = Paragraph::new(settings_lines).block(
         Block::default()
             .borders(Borders::ALL)
-            .title("Pengaturan Router & Guardrail (tekan 1/2/3/4/m untuk ubah)"),
+            .title("Pengaturan Router & Guardrail (1/2/3/4/c/b/m untuk ubah)"),
     );
     f.render_widget(top, split[0]);
 

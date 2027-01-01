@@ -14,6 +14,14 @@ Binary utama tetap di bawah batas **50 MB** (profil rilis ramping dengan `lto = 
 - **Zero-ID & RAG Medis (`src/privacy.rs`, `src/rag.rs`)**: Sensor lokal PII (`[USER]`, `[TELP_1]`, `[EMAIL_1]`, `[ID_1]`, `[ALAMAT_1]`) sebelum request keluar, detektor red-flag darurat lokal (119 / IGD), pencarian FTS5 lokal, dan pencarian web live yang tervalidasi ketat pada 6 domain whitelist (`kemkes.go.id`, `who.int`, `cdc.gov`, `nhs.uk`, `mayoclinic.org`, `medlineplus.gov`) dengan fallback otomatis ke FTS5 saat offline.
 - **Bridge Aplikasi Ephemeral (`src/bridge.rs`)**: Deteksi aplikasi lokal 0-token (auto-start via `/api/v2/apps/:slug/ensure-running`), ekstraksi draft `PENDING` lintas aplikasi, dan pengiriman ke API asli **Bugar** (`POST /api/sync`) maupun **DompetMungil** (`POST /api/v1/transactions`) hanya setelah konfirmasi pengguna. Kredensial Bugar/DompetMungil diminta sementara saat konfirmasi dan tidak pernah disimpan di server.
 
+## 0.1. Penyempurnaan v2.2.01
+
+- **Opsi AI, Engine & Binding Non-Lokal (`src/db.rs`, `src/deps.rs`, `src/main.rs`, `src/v2_api.rs`, `src/tui.rs`)**: Kolom `chat_ai_enabled`, `ai_engine_kind` (`none`, `9router_go`, `9routerx`, `ollama`, `manual_openai`), `ai_bind_mode` (`local`, `tailscale`, `publish`), dan `ai_bind_host` dimigrasikan idempoten di `ai_settings`. Subperintah `bumiayu-hall init-ai` menyinkronkan pilihan installer TUI ke `hall.db` dan `config.yaml`.
+- **Endpoint Admin Baru**: `POST /api/v2/admin/ai/test-connection` (uji `/v1/models` dengan timeout 4 detik) dan `POST /api/v2/admin/ai/apply-bind` (perbarui `HOST`/`BIND_ADDR` pada unit `systemd` router dan restart). Keduanya wajib `X-Admin-Token`.
+- **Blok Reverse Proxy Router AI (`src/proxy_apply.rs`, `proxyConfigGen.ts`)**: `generate_caddyfile_with_ai`, `generate_nginx_config_with_ai`, dan `apply_and_reload_proxy_with_ai` menambahkan blok subdomain `9router.<domain>` saat mode `publish` aktif dengan `9router_go` (`20130`) atau `9routerx` (`20128`), melewati duplikasi bila tile router sudah ada.
+- **Katalog 11 Aplikasi & Staging Arsip (`catalog.json`, `src/catalog.rs`, `src/manager.rs`)**: Mendukung pencocokan wildcard (`wildcard_match`), ekstraksi arsip `.tar.gz`/`.tgz` dan `.zip` (`archive_binary` via `stage_downloaded_binary`), serta template `{BIND_HOST}`.
+- **Fallback Monogram Ikon SVG (`src/main.rs`)**: `app_icon_handler` mengembalikan HTTP `200 image/svg+xml` monogram deterministik alih-alih `404` bila ikon belum terdaftar atau gagal di-cache.
+
 ## 1. Skema Arsitektur Sistem
 
 ```mermaid

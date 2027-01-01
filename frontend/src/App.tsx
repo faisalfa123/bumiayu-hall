@@ -533,121 +533,125 @@ export default function App() {
           onOpenSettings={() => setActiveTab('settings')}
         />
 
-        {(activeTab === 'home' || activeTab === 'perf') && (
-          <AlertBanner
-            alerts={serverAlerts}
-            dismissedIds={dismissedAlerts}
-            onDismiss={handleDismissAlert}
-          />
-        )}
+        <div key={activeTab} className="animate-ios-tab-enter flex flex-col gap-section-gap">
+          {(activeTab === 'home' || activeTab === 'perf') && (
+            <AlertBanner
+              alerts={serverAlerts}
+              dismissedIds={dismissedAlerts}
+              onDismiss={handleDismissAlert}
+            />
+          )}
 
-        {activeTab === 'home' && (
-          <HomeTab
-            userName={userName}
-            tiles={tiles}
-            capsule={capsule}
-            reverseProxy={activeReverseProxy}
-            defaultOpenMode={defaultOpenMode}
-            officeSlugs={officeSessions.map((s) => s.slug)}
-            focusedOfficeSlug={focusedOfficeSlug}
-            isAdmin={isAdmin}
-            serviceStates={serviceStates}
-            iconCacheBust={iconCacheBust}
-            loading={loading}
-            loadError={loadError}
-            onRetry={loadData}
-            onOpenApp={handleOpenApp}
-            onToggleService={toggleService}
-            onOpenCatalog={() => setActiveTab('catalog')}
-            onOpenSettings={() => setActiveTab('settings')}
-            onOpenChat={() => setChatOpen(true)}
-          />
-        )}
-
-        {activeTab === 'catalog' && (
-          <CatalogTab
-            catalog={catalog}
-            loading={catalogLoading}
-            error={catalogError}
-            isAdmin={isAdmin}
-            adminToken={adminToken}
-            jobLogs={jobLogs}
-            onRefresh={loadCatalog}
-            onSync={syncCatalog}
-            onReloadDashboard={loadData}
-            onOpenSettingsAdmin={() => setActiveTab('settings')}
-            onOpenInstalledApp={handleOpenInstalledBySlug}
-          />
-        )}
-
-        {activeTab === 'perf' && (
-          <PerformaTab
-            perf={perf}
-            capsule={capsule}
-            tiles={tiles}
-            reverseProxy={activeReverseProxy}
-            systemInfo={systemInfo}
-            loading={loading}
-            loadError={loadError}
-            onRefresh={refreshTelemetryOnly}
-          />
-        )}
-
-        {activeTab === 'settings' && (
-          config ? (
-            <SettingsTab
-              config={config}
+          {activeTab === 'home' && (
+            <HomeTab
+              userName={userName}
+              tiles={tiles}
               capsule={capsule}
-              systemInfo={systemInfo}
-              mastermindStatus={dashboard?.mastermind ?? null}
+              reverseProxy={activeReverseProxy}
+              defaultOpenMode={defaultOpenMode}
+              officeSlugs={officeSessions.map((s) => s.slug)}
+              focusedOfficeSlug={focusedOfficeSlug}
+              isAdmin={isAdmin}
+              serviceStates={serviceStates}
+              iconCacheBust={iconCacheBust}
+              loading={loading}
+              loadError={loadError}
+              chatAiEnabled={dashboard?.chat_ai_enabled ?? true}
+              onRetry={loadData}
+              onOpenApp={handleOpenApp}
+              onToggleService={toggleService}
+              onOpenCatalog={() => setActiveTab('catalog')}
+              onOpenSettings={() => setActiveTab('settings')}
+              onOpenChat={() => setChatOpen(true)}
+            />
+          )}
+
+          {activeTab === 'catalog' && (
+            <CatalogTab
+              catalog={catalog}
+              loading={catalogLoading}
+              error={catalogError}
+              isAdmin={isAdmin}
               adminToken={adminToken}
               jobLogs={jobLogs}
-              isAdmin={isAdmin}
-              userName={userName}
-              avatarUrl={avatarUrl}
-              isDark={isDark}
-              liteMode={liteMode}
-              autoRefresh={autoRefresh}
-              iconCacheBust={iconCacheBust}
-              onToggleTheme={toggleTheme}
-              onToggleLiteMode={toggleLiteMode}
-              onToggleAutoRefresh={toggleAutoRefresh}
-              onChangeUserName={(name) => {
-                setUserName(name);
-                localStorage.setItem('bumiayu_user_name', name);
-              }}
-              onChangeAvatarUrl={(url) => {
-                setAvatarUrl(url);
-                localStorage.setItem('bumiayu_avatar', url);
-              }}
-              onSaveConfig={handleSaveConfig}
-              onSyncServerApps={handleSyncServerApps}
-              onIconsRefreshed={() => setIconCacheBust(Date.now())}
-              onReloadAll={loadData}
-              onReplayGuide={() => {
-                handleResetOfficeHint();
-                setGuideOpen(true);
-              }}
-              onAdminLogin={handleAdminLogin}
-              onLockAdmin={handleLockAdmin}
+              onRefresh={loadCatalog}
+              onSync={syncCatalog}
+              onReloadDashboard={loadData}
+              onOpenSettingsAdmin={() => setActiveTab('settings')}
+              onOpenInstalledApp={handleOpenInstalledBySlug}
             />
-          ) : (
-            <div className="cel-card bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline rounded-card p-xl text-center space-y-md">
-              <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                {loadError ? `Gagal memuat konfigurasi: ${loadError}` : 'Memuat konfigurasi server...'}
-              </p>
-              {loadError && (
-                <button
-                  type="button"
-                  onClick={loadData}
-                  className="cel-card min-h-[44px] px-lg py-1.5 rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
-                >
-                  Coba Lagi
-                </button>
-              )}
-            </div>
-          )
-        )}
+          )}
+
+          {activeTab === 'perf' && (
+            <PerformaTab
+              perf={perf}
+              capsule={capsule}
+              tiles={tiles}
+              reverseProxy={activeReverseProxy}
+              systemInfo={systemInfo}
+              loading={loading}
+              loadError={loadError}
+              onRefresh={refreshTelemetryOnly}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            config ? (
+              <SettingsTab
+                config={config}
+                capsule={capsule}
+                systemInfo={systemInfo}
+                mastermindStatus={dashboard?.mastermind ?? null}
+                aiBindMode={dashboard?.ai_bind_mode}
+                adminToken={adminToken}
+                jobLogs={jobLogs}
+                isAdmin={isAdmin}
+                userName={userName}
+                avatarUrl={avatarUrl}
+                isDark={isDark}
+                liteMode={liteMode}
+                autoRefresh={autoRefresh}
+                iconCacheBust={iconCacheBust}
+                onToggleTheme={toggleTheme}
+                onToggleLiteMode={toggleLiteMode}
+                onToggleAutoRefresh={toggleAutoRefresh}
+                onChangeUserName={(name) => {
+                  setUserName(name);
+                  localStorage.setItem('bumiayu_user_name', name);
+                }}
+                onChangeAvatarUrl={(url) => {
+                  setAvatarUrl(url);
+                  localStorage.setItem('bumiayu_avatar', url);
+                }}
+                onSaveConfig={handleSaveConfig}
+                onSyncServerApps={handleSyncServerApps}
+                onIconsRefreshed={() => setIconCacheBust(Date.now())}
+                onReloadAll={loadData}
+                onReplayGuide={() => {
+                  handleResetOfficeHint();
+                  setGuideOpen(true);
+                }}
+                onAdminLogin={handleAdminLogin}
+                onLockAdmin={handleLockAdmin}
+              />
+            ) : (
+              <div className="cel-card bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline rounded-card p-xl text-center space-y-md">
+                <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  {loadError ? `Gagal memuat konfigurasi: ${loadError}` : 'Memuat konfigurasi server...'}
+                </p>
+                {loadError && (
+                  <button
+                    type="button"
+                    onClick={loadData}
+                    className="ios-tap cel-card min-h-[44px] px-lg py-1.5 rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
+                  >
+                    Coba Lagi
+                  </button>
+                )}
+              </div>
+            )
+          )}
+        </div>
 
         <ActiveAppsDock
           sessions={officeSessions}
@@ -726,7 +730,7 @@ export default function App() {
           aria-labelledby="evict-dialog-title"
           className="fixed inset-0 z-50 flex items-center justify-center p-lg bg-black/60"
         >
-          <div className="w-full max-w-md cel-card bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline rounded-card p-lg space-y-md">
+          <div className="animate-ios-modal-in w-full max-w-md cel-card bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline rounded-card p-lg space-y-md">
             <div className="flex items-start justify-between gap-sm">
               <h3
                 id="evict-dialog-title"

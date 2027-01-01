@@ -258,6 +258,9 @@ export interface MobileDashboardResponse {
   application_tiles: DashboardTile[];
   mastermind?: MastermindConnectionStatus;
   reverse_proxy?: ReverseProxyConfig;
+  server_access_mode?: string;
+  chat_ai_enabled?: boolean;
+  ai_bind_mode?: string;
   office?: OfficeConfig;
   manager_env?: ManagerEnvironment;
 }
@@ -362,6 +365,10 @@ export interface AiSettingsView {
   medical_web_search_enabled: boolean;
   server_access_mode: 'private' | 'publish' | string;
   publish_domain: string;
+  chat_ai_enabled: boolean;
+  ai_engine_kind: 'none' | '9router_go' | '9routerx' | 'ollama' | 'manual_openai' | string;
+  ai_bind_mode: 'local' | 'tailscale' | 'publish' | string;
+  ai_bind_host: string;
   updated_at: number;
 }
 

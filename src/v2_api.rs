@@ -19,8 +19,8 @@ use crate::bridge::{
 use crate::config::save_config;
 use crate::db::{AiSettingsView, BridgeAppRow, UpsertModelInput};
 use crate::deps::{
-    control_9router_service, install_batch_dependencies, is_9router_unit_active,
-    scan_system_dependencies,
+    control_router_service_for_engine, install_batch_dependencies,
+    is_router_unit_active_for_engine, scan_system_dependencies,
 };
 use crate::is_valid_admin;
 use crate::privacy::mask_pii;
@@ -52,13 +52,20 @@ pub async fn chat_status_handler(State(state): State<AppState>) -> impl IntoResp
     let settings = state.hall_db.get_ai_settings().ok();
     let models = state.hall_db.list_models_with_usage().unwrap_or_default();
     let zero_id = settings.as_ref().map(|s| s.zero_id_enabled).unwrap_or(true);
+    let chat_ai_enabled = settings
+        .as_ref()
+        .map(|s| s.chat_ai_enabled && s.ai_engine_kind != "none")
+        .unwrap_or(true);
     let any_enabled = models.iter().any(|m| m.enabled && m.tier == "free");
-    let any_ready = models
-        .iter()
-        .any(|m| m.enabled && m.tier == "free" && m.guard_status == "Siap (Rp0)");
+    let any_ready = chat_ai_enabled
+        && models
+            .iter()
+            .any(|m| m.enabled && m.tier == "free" && m.guard_status == "Siap (Rp0)");
 
     // White-label strictly: NEVER return model, provider, or router names!
-    let status_label = if !any_enabled {
+    let status_label = if !chat_ai_enabled {
+        "Nonaktif"
+    } else if !any_enabled {
         "Belum Aktif"
     } else if any_ready {
         "Siap"
@@ -69,7 +76,8 @@ pub async fn chat_status_handler(State(state): State<AppState>) -> impl IntoResp
     Json(json!({
         "status": status_label,
         "ready": any_ready,
-        "zero_id": zero_id
+        "zero_id": zero_id,
+        "chat_ai_enabled": chat_ai_enabled
     }))
 }
 
@@ -104,6 +112,25 @@ pub async fn chat_handler(
             );
         }
     };
+
+    if !settings.chat_ai_enabled || settings.ai_engine_kind == "none" {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "status_label": "Nonaktif",
+                "reply": "Asisten Chat AI sedang dinonaktifkan oleh Admin. Anda dapat mengaktifkannya kembali lewat Pengaturan Admin.",
+                "app_card": Value::Null,
+                "drafts": [],
+                "red_flag": Value::Null,
+                "citations": [],
+                "disclaimer": Value::Null,
+                "redactions_count": 0,
+                "ai_called": false,
+                "tokens_used": 0,
+                "quota_exhausted": false
+            })),
+        );
+    }
 
     // Anonymous rate limiting per session/IP hash
     let anon_key = anonymous_rate_key(&headers);
@@ -446,7 +473,8 @@ pub async fn admin_ai_overview_handler(
     let usage = state.hall_db.get_token_usage_summary().ok();
     let bridge_apps = state.hall_db.list_bridge_apps().unwrap_or_default();
     let router_reachable = probe_router_health(&state.http_client, &settings.router_base_url).await;
-    let router_active = is_9router_unit_active(&state.manager_env);
+    let router_active =
+        is_router_unit_active_for_engine(&settings.ai_engine_kind, &state.manager_env);
 
     (
         StatusCode::OK,
@@ -479,6 +507,14 @@ pub struct UpdateAiSettingsBody {
     pub server_access_mode: String,
     #[serde(default)]
     pub publish_domain: String,
+    #[serde(default)]
+    pub chat_ai_enabled: Option<bool>,
+    #[serde(default)]
+    pub ai_engine_kind: Option<String>,
+    #[serde(default)]
+    pub ai_bind_mode: Option<String>,
+    #[serde(default)]
+    pub ai_bind_host: Option<String>,
 }
 
 pub async fn admin_update_ai_settings_handler(
@@ -489,7 +525,7 @@ pub async fn admin_update_ai_settings_handler(
     if !is_valid_admin(&state, &headers, None).await {
         return unauthorized_json();
     }
-    let updated = match state.hall_db.save_ai_settings(
+    let mut updated = match state.hall_db.save_ai_settings(
         &body.router_base_url,
         body.router_api_key.as_deref(),
         body.clear_router_key.unwrap_or(false),
@@ -505,13 +541,43 @@ pub async fn admin_update_ai_settings_handler(
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
     };
 
+    if body.chat_ai_enabled.is_some()
+        || body.ai_engine_kind.is_some()
+        || body.ai_bind_mode.is_some()
+        || body.ai_bind_host.is_some()
+    {
+        let next_enabled = body.chat_ai_enabled.unwrap_or(updated.chat_ai_enabled);
+        let next_engine = body
+            .ai_engine_kind
+            .as_deref()
+            .unwrap_or(&updated.ai_engine_kind);
+        let next_bind_mode = body
+            .ai_bind_mode
+            .as_deref()
+            .unwrap_or(&updated.ai_bind_mode);
+        let next_bind_host = body
+            .ai_bind_host
+            .as_deref()
+            .unwrap_or(&updated.ai_bind_host);
+        if let Ok(opt_upd) = state.hall_db.save_ai_options(
+            next_enabled,
+            next_engine,
+            next_bind_mode,
+            next_bind_host,
+        ) {
+            updated = opt_upd;
+        }
+    }
+
     // Sync server_access_mode with config.yaml reverse_proxy safely
     {
         let mut cfg = state.config.write().await;
-        if updated.server_access_mode == "publish" && !updated.publish_domain.trim().is_empty() {
+        if (updated.server_access_mode == "publish" || updated.ai_bind_mode == "publish")
+            && !updated.publish_domain.trim().is_empty()
+        {
             cfg.reverse_proxy.enabled = true;
             cfg.reverse_proxy.base_domain = updated.publish_domain.trim().to_string();
-        } else if updated.server_access_mode == "private" {
+        } else if updated.server_access_mode == "private" && updated.ai_bind_mode != "publish" {
             cfg.reverse_proxy.enabled = false;
             if !updated.publish_domain.trim().is_empty() {
                 cfg.reverse_proxy.base_domain = updated.publish_domain.trim().to_string();
@@ -524,6 +590,174 @@ pub async fn admin_update_ai_settings_handler(
         StatusCode::OK,
         Json(json!({
             "ok": true,
+            "settings": AiSettingsView::from(&updated)
+        })),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct TestConnectionBody {
+    #[serde(default)]
+    pub endpoint: Option<String>,
+}
+
+pub async fn admin_test_connection_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<TestConnectionBody>,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return unauthorized_json();
+    }
+    let settings = match state.hall_db.get_ai_settings() {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": e })),
+            )
+        }
+    };
+    let base = body
+        .endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&settings.router_base_url)
+        .trim_end_matches('/');
+    let probe_url = format!("{base}/models");
+    let key_plain = state
+        .hall_db
+        .decrypt_secret(&settings.router_api_key_enc)
+        .unwrap_or_default();
+
+    let mut req = state
+        .http_client
+        .get(&probe_url)
+        .timeout(std::time::Duration::from_secs(4));
+    if !key_plain.trim().is_empty() {
+        req = req.bearer_auth(key_plain.trim());
+    }
+
+    match req.send().await {
+        Ok(resp) => {
+            let code = resp.status().as_u16();
+            let reachable = code < 500;
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": reachable,
+                    "reachable": reachable,
+                    "status_code": code,
+                    "endpoint": probe_url,
+                    "message": if code >= 200 && code < 300 {
+                        "Koneksi ke gateway AI berhasil (endpoint aktif)."
+                    } else if code == 401 || code == 403 {
+                        "Gateway aktif, tetapi API key belum sesuai atau dibutuhkan."
+                    } else {
+                        "Gateway merespons, periksa status service atau alamat endpoint."
+                    }
+                })),
+            )
+        }
+        Err(_) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": false,
+                "reachable": false,
+                "status_code": 0,
+                "endpoint": probe_url,
+                "message": "Endpoint belum terjangkau. Pastikan service engine AI sedang berjalan dan port sesuai."
+            })),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ApplyBindBody {
+    pub ai_bind_mode: String,
+    #[serde(default)]
+    pub ai_bind_host: String,
+    #[serde(default)]
+    pub ai_engine_kind: Option<String>,
+}
+
+pub async fn admin_apply_bind_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<ApplyBindBody>,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return unauthorized_json();
+    }
+    let current = match state.hall_db.get_ai_settings() {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e })),
+            )
+        }
+    };
+    let engine = body
+        .ai_engine_kind
+        .as_deref()
+        .unwrap_or(&current.ai_engine_kind);
+    let updated = match state.hall_db.save_ai_options(
+        current.chat_ai_enabled,
+        engine,
+        &body.ai_bind_mode,
+        &body.ai_bind_host,
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": e })),
+            )
+        }
+    };
+
+    let apply_msg = match crate::deps::apply_router_bind_mode(
+        &updated.ai_bind_mode,
+        &updated.ai_bind_host,
+        &updated.ai_engine_kind,
+        &state.manager_env,
+    ) {
+        Ok(m) => m,
+        Err(e) => e,
+    };
+
+    let port = if updated.ai_engine_kind == "9routerx" {
+        20128
+    } else {
+        20130
+    };
+    let dashboard_url = match updated.ai_bind_mode.as_str() {
+        "publish" if !updated.publish_domain.trim().is_empty() => {
+            format!("https://9router.{}", updated.publish_domain.trim())
+        }
+        "tailscale" => {
+            let ts_ip = {
+                let cache = state.cache.read().await;
+                cache
+                    .info
+                    .as_ref()
+                    .and_then(|i| i.tailscale_ip.clone().or_else(|| i.lan_ip.clone()))
+            }
+            .unwrap_or_else(|| "IP-TAILSCALE".to_string());
+            format!("http://{ts_ip}:{port}")
+        }
+        _ => format!("http://127.0.0.1:{port}"),
+    };
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "message": apply_msg,
+            "effective_host": updated.ai_bind_host,
+            "dashboard_url": dashboard_url,
             "settings": AiSettingsView::from(&updated)
         })),
     )
@@ -900,7 +1134,12 @@ pub async fn admin_9router_control_handler(
     if !is_valid_admin(&state, &headers, None).await {
         return unauthorized_json();
     }
-    match control_9router_service(&body.action, &state.manager_env) {
+    let engine_kind = state
+        .hall_db
+        .get_ai_settings()
+        .map(|s| s.ai_engine_kind)
+        .unwrap_or_else(|_| "9router_go".to_string());
+    match control_router_service_for_engine(&body.action, &engine_kind, &state.manager_env) {
         Ok(msg) => (
             StatusCode::OK,
             Json(json!({ "ok": true, "message": msg })),

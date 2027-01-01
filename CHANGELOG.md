@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.2.01] - 2027-01-01
+### Fixed & Added
+- **Opsi AI, Pilihan Engine, dan Akses Non-Lokal pada Installer TUI (`deploy/install.sh`, `src/main.rs`, `src/db.rs`, `src/deps.rs`, `src/tui.rs`)**:
+  - Menambahkan wizard interaktif (`whiptail` dan fallback teks) untuk memilih apakah fitur Asisten Chat AI diaktifkan atau tidak. Jika dinonaktifkan, kolom pencarian Home otomatis kembali menjadi filter aplikasi lokal biasa.
+  - Jika AI diaktifkan, tersedia pilihan engine: `9router-go` (auto-install port `20130`), `9routerx` (alternatif Go port `20128`), atau `manual_openai` (Ollama, Groq, OpenRouter, Gemini).
+  - Menambahkan 3 mode akses jaringan untuk router AI dan aplikasi: `local` (`127.0.0.1`), `tailscale` (`0.0.0.0` / LAN / VPN), dan `publish` (subdomain `9router.<domain>` melalui Reverse Proxy).
+  - Menambahkan flag CLI baru: `--no-ai`, `--ai-engine=`, `--bind-mode=`, dan `--publish-domain=`, serta subperintah `bumiayu-hall init-ai` untuk menyinkronkan pilihan installer langsung ke `hall.db` dan `config.yaml`.
+  - Menambahkan fungsi kontrol router sadar-engine (`is_router_unit_active_for_engine`, `control_router_service_for_engine`) pada `src/deps.rs` dan `src/v2_api.rs`, serta shortcut `c` (toggle Chat AI) dan `b` (siklus bind mode) di `src/tui.rs`.
+- **Panduan Setup Cepat, Uji Koneksi, & Binding di Web UI (`frontend/src/components/AdminAiSettings.tsx`, `src/v2_api.rs`, `src/proxy_apply.rs`, `frontend/src/utils/proxyConfigGen.ts`)**:
+  - Menambahkan toggle **Aktifkan Asisten Chat AI**, pemilih **Engine AI**, kontrol 3 mode akses jaringan + tombol **Terapkan Binding & Restart Router** (`POST /api/v2/admin/ai/apply-bind`), tombol **Uji Koneksi Endpoint** (`POST /api/v2/admin/ai/test-connection`), serta panel **Panduan Setup Cepat** dengan URL dashboard terhitung dan langkah penyiapan per engine.
+  - Memperbarui generator `Caddyfile` dan `nginx.conf` (backend dan frontend) agar menyertakan blok `9router.<domain>` secara otomatis saat mode publish aktif (melewati duplikasi jika tile `9router` sudah terdaftar).
+- **Ekspansi Katalog Resmi dari 3 menjadi 11 Aplikasi (`catalog.json`, `src/catalog.rs`, `src/manager.rs`, `deploy/install.sh`)**:
+  - Menambahkan 8 aplikasi self-hosted single-binary ARM64/AMD64 terverifikasi (tanpa Docker): **FileBrowser** (`:8082`), **Memos** (`:5230`), **Homebox** (`:7745`), **Syncthing** (`:8384`), **Beszel Hub** (`:8090`), **Gotify** (`:8086`), **Fusion RSS** (`:8085`), dan **9router-go** (`:20130`), melengkapi **Senandung**, **Bugar** (khusus ARM64), dan **DompetMungil**.
+  - Menambahkan pencocokan wildcard (`fnmatch` / `wildcard_match`), ekstraksi arsip `.tar.gz`/`.tgz` dan `.zip` (`archive_binary`), serta substitusi `{BIND_HOST}` pada manajer aplikasi backend maupun `deploy/install.sh`.
+  - Memperbarui menu checklist `deploy/install.sh` untuk menampilkan seluruh 11 aplikasi resmi.
+- **Animasi Halus Gaya iOS (`MOTION 2`) & Perbaikan Bug UI (`DESIGN.md`, `frontend/src/index.css`, `ChatOverlay.tsx`, `HomeTab.tsx`, `BottomNav.tsx`, `OfficeWorkspace.tsx`, `ActiveAppsDock.tsx`, `App.tsx`, `SettingsTab.tsx`, `AppTileCard.tsx`, `src/main.rs`)**:
+  - Menaikkan dial gerak ke `MOTION 2` dengan kurva pegas `cubic-bezier(0.32, 0.72, 0, 1)`: animasi buka dan tutup mulus pada `ChatOverlay` (`ios-sheet-in` / `ios-sheet-out`), transisi perpindahan tab dan sub-tab (`ios-tab-enter`), animasi buka `OfficeWorkspace` (`ios-workspace-in`), `ActiveAppsDock` (`ios-dock-in`), dialog (`ios-modal-in`), serta respons sentuh `.ios-tap` (otomatis dimatikan pada `prefers-reduced-motion` dan `lite-mode`).
+  - Memperbaiki error HTTP `404` pada `GET /api/apps/:slug/icon` dengan mengembalikan monogram SVG deterministik HTTP `200 image/svg+xml` saat ikon aplikasi belum terdaftar atau belum tersimpan di cache.
+  - Menaikkan seluruh target sentuh `< 44px` di `SettingsTab` (sakelar `ToggleSwitch`, tombol `Tambah`, `Sinkronkan Aplikasi`, `Muat Ulang Ikon`, hapus tile, `Caddy`/`Nginx`, `HTTPS`/`HTTP`, `Kunci Kembali`, `Buka Kunci`, `Lupa Sandi`, `Reset Sandi Admin`, `Test`/`Simpan Koneksi`, pilihan `Admin`/`Root`, simpan sandi/pertanyaan, toggle dan simpan YAML) serta tombol tutup mini-status `OfficeWorkspace` menjadi minimal `44px`.
+
 ## [2.2.00] - 2026-12-31
 ### Added & Changed
 - **Integrasi Asisten AI Hybrid (`9router-go`), Guardrail Rp0 & White-Label (`src/ai_engine.rs`, `src/db.rs`, `src/v2_api.rs`)**:

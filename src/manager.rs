@@ -381,21 +381,69 @@ pub fn install_optional_dependency(dep: &str, env: &ManagerEnvironment) -> Resul
     }
 }
 
-fn expand_template(raw: &str, port: u16, data_dir: &str, hdd_dir: &str) -> String {
+fn expand_template_with_host(
+    raw: &str,
+    port: u16,
+    data_dir: &str,
+    hdd_dir: &str,
+    bind_host: &str,
+) -> String {
+    let host = if bind_host.trim().is_empty() {
+        "0.0.0.0"
+    } else {
+        bind_host.trim()
+    };
     raw.replace("{PORT}", &port.to_string())
         .replace("{DATA_DIR}", data_dir)
         .replace("{HDD_DIR}", hdd_dir)
         .replace("{MEDIA_DIR}", hdd_dir)
+        .replace("{BIND_HOST}", host)
 }
 
-pub fn render_env_file(app: &CatalogAppDef, port: u16, data_dir: &str, hdd_dir: &str) -> String {
+pub fn render_env_file_with_host(
+    app: &CatalogAppDef,
+    port: u16,
+    data_dir: &str,
+    hdd_dir: &str,
+    bind_host: &str,
+) -> String {
     let mut lines = vec![format!("# Environment file untuk {} (dikelola Bumiayu Hall v2)", app.name)];
     for (k, v) in &app.env {
-        lines.push(format!("{}={}", k, expand_template(v, port, data_dir, hdd_dir)));
+        lines.push(format!(
+            "{}={}",
+            k,
+            expand_template_with_host(v, port, data_dir, hdd_dir, bind_host)
+        ));
     }
     lines.join("\n") + "\n"
 }
 
+#[allow(dead_code)]
+pub fn render_env_file(app: &CatalogAppDef, port: u16, data_dir: &str, hdd_dir: &str) -> String {
+    render_env_file_with_host(app, port, data_dir, hdd_dir, "0.0.0.0")
+}
+
+pub fn render_systemd_unit_with_host(
+    app: &CatalogAppDef,
+    bin_path: &str,
+    env_path: &str,
+    port: u16,
+    data_dir: &str,
+    hdd_dir: &str,
+    bind_host: &str,
+) -> String {
+    let mut exec = vec![bin_path.to_string()];
+    for arg in &app.args {
+        exec.push(expand_template_with_host(arg, port, data_dir, hdd_dir, bind_host));
+    }
+    let exec_start = exec.join(" ");
+    format!(
+        "[Unit]\nDescription={} (dikelola Bumiayu Hall v2)\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nEnvironmentFile=-{}\nExecStart={}\nWorkingDirectory={}\nRestart=always\nRestartSec=5s\nLimitNOFILE=65536\nStandardOutput=journal\nStandardError=journal\nProtectSystem=full\nNoNewPrivileges=true\n\n[Install]\nWantedBy=multi-user.target\n",
+        app.name, env_path, exec_start, data_dir
+    )
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn render_systemd_unit(
     app: &CatalogAppDef,
     bin_path: &str,
@@ -404,15 +452,113 @@ pub fn render_systemd_unit(
     data_dir: &str,
     hdd_dir: &str,
 ) -> String {
-    let mut exec = vec![bin_path.to_string()];
-    for arg in &app.args {
-        exec.push(expand_template(arg, port, data_dir, hdd_dir));
+    render_systemd_unit_with_host(app, bin_path, env_path, port, data_dir, hdd_dir, "0.0.0.0")
+}
+
+fn find_matching_file_recursive(dir: &Path, pattern: &str) -> Option<PathBuf> {
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if let Some(found) = find_matching_file_recursive(&p, pattern) {
+                return Some(found);
+            }
+        } else if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+            if crate::catalog::wildcard_match(pattern, name) {
+                return Some(p);
+            }
+        }
     }
-    let exec_start = exec.join(" ");
-    format!(
-        "[Unit]\nDescription={} (dikelola Bumiayu Hall v2)\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nEnvironmentFile=-{}\nExecStart={}\nWorkingDirectory={}\nRestart=always\nRestartSec=5s\nLimitNOFILE=65536\nStandardOutput=journal\nStandardError=journal\nProtectSystem=full\nNoNewPrivileges=true\n\n[Install]\nWantedBy=multi-user.target\n",
-        app.name, env_path, exec_start, data_dir
-    )
+    None
+}
+
+pub fn stage_downloaded_binary(
+    downloaded: &Path,
+    asset_name: &str,
+    archive_binary: Option<&str>,
+    dest_bin: &Path,
+) -> Result<(), String> {
+    let lower = asset_name.to_ascii_lowercase();
+    let is_tar_gz = lower.ends_with(".tar.gz") || lower.ends_with(".tgz");
+    let is_zip = lower.ends_with(".zip");
+
+    if !is_tar_gz && !is_zip {
+        fs::rename(downloaded, dest_bin)
+            .or_else(|_| fs::copy(downloaded, dest_bin).map(|_| ()))
+            .map_err(|e| format!("Gagal memasang binary baru: {}", e))?;
+        let _ = fs::remove_file(downloaded);
+        return Ok(());
+    }
+
+    let extract_dir = dest_bin.with_extension(format!("extract_{}", now_unix()));
+    let _ = fs::remove_dir_all(&extract_dir);
+    fs::create_dir_all(&extract_dir)
+        .map_err(|e| format!("Gagal membuat folder ekstraksi: {}", e))?;
+
+    let extract_ok = if is_tar_gz {
+        Command::new("tar")
+            .args([
+                "-xzf",
+                &downloaded.to_string_lossy(),
+                "-C",
+                &extract_dir.to_string_lossy(),
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    } else {
+        let unzip_ok = Command::new("unzip")
+            .args([
+                "-o",
+                &downloaded.to_string_lossy(),
+                "-d",
+                &extract_dir.to_string_lossy(),
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if unzip_ok {
+            true
+        } else {
+            Command::new("python3")
+                .args([
+                    "-m",
+                    "zipfile",
+                    "-e",
+                    &downloaded.to_string_lossy(),
+                    &extract_dir.to_string_lossy(),
+                ])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        }
+    };
+
+    if !extract_ok {
+        let _ = fs::remove_dir_all(&extract_dir);
+        let _ = fs::remove_file(downloaded);
+        return Err(format!("Gagal mengekstrak arsip {}", asset_name));
+    }
+
+    let target_pattern = archive_binary
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("*");
+    let matched_file = find_matching_file_recursive(&extract_dir, target_pattern);
+    let Some(src_bin) = matched_file else {
+        let _ = fs::remove_dir_all(&extract_dir);
+        let _ = fs::remove_file(downloaded);
+        return Err(format!(
+            "Binary '{}' tidak ditemukan di dalam arsip {}.",
+            target_pattern, asset_name
+        ));
+    };
+
+    let copy_res = fs::copy(&src_bin, dest_bin)
+        .map_err(|e| format!("Gagal menyalin binary hasil ekstraksi: {}", e));
+    let _ = fs::remove_dir_all(&extract_dir);
+    let _ = fs::remove_file(downloaded);
+    copy_res.map(|_| ())
 }
 
 fn make_event(
@@ -737,7 +883,7 @@ pub async fn run_install_or_update_job(state: AppState, slug: String, is_update:
 
     let dl_client = Client::builder()
         .timeout(Duration::from_secs(180))
-        .user_agent("bumiayu-hall/2.0.00")
+        .user_agent("bumiayu-hall/2.2.01")
         .build()
         .unwrap_or_else(|_| Client::new());
 
@@ -872,7 +1018,12 @@ pub async fn run_install_or_update_job(state: AppState, slug: String, is_update:
         ))
         .await;
 
-    if let Err(e) = fs::rename(&tmp_path, &bin_path) {
+    if let Err(e) = stage_downloaded_binary(
+        &tmp_path,
+        &asset_name,
+        app_def.archive_binary.as_deref(),
+        &bin_path,
+    ) {
         let _ = fs::remove_file(&tmp_path);
         state
             .emit_job_event(make_event(
@@ -882,7 +1033,7 @@ pub async fn run_install_or_update_job(state: AppState, slug: String, is_update:
                 "install",
                 100,
                 "error",
-                format!("Gagal memasang binary baru: {}", e),
+                e,
                 true,
                 Some(false),
             ))
@@ -905,16 +1056,37 @@ pub async fn run_install_or_update_job(state: AppState, slug: String, is_update:
     };
     let _ = fs::create_dir_all(&active_hdd_dir);
 
-    let env_content = render_env_file(&app_def, target_port, &data_dir, &active_hdd_dir);
+    let effective_bind_host = state
+        .hall_db
+        .get_ai_settings()
+        .map(|s| {
+            if s.ai_bind_mode == "tailscale" && !s.ai_bind_host.trim().is_empty() {
+                s.ai_bind_host
+            } else if s.ai_bind_mode == "local" || s.ai_bind_mode == "publish" {
+                "127.0.0.1".to_string()
+            } else {
+                "0.0.0.0".to_string()
+            }
+        })
+        .unwrap_or_else(|_| "0.0.0.0".to_string());
+
+    let env_content = render_env_file_with_host(
+        &app_def,
+        target_port,
+        &data_dir,
+        &active_hdd_dir,
+        &effective_bind_host,
+    );
     let _ = fs::write(&env_path, env_content);
 
-    let unit_content = render_systemd_unit(
+    let unit_content = render_systemd_unit_with_host(
         &app_def,
         &bin_path.to_string_lossy(),
         &env_path,
         target_port,
         &data_dir,
         &active_hdd_dir,
+        &effective_bind_host,
     );
     if let Err(e) = fs::write(&unit_path, unit_content) {
         state
@@ -1566,5 +1738,32 @@ mod tests {
             Some(8081)
         );
         assert_eq!(parse_port_from_text("PORT=1105\nDATA_DIR=/var/lib/dm"), Some(1105));
+    }
+
+    #[test]
+    fn test_stage_downloaded_binary_extracts_tar_gz() {
+        let dir = std::env::temp_dir().join(format!("bh_stage_test_{}", now_unix()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("nested")).unwrap();
+        let src_bin = dir.join("nested").join("demo-bin");
+        fs::write(&src_bin, b"hello-binary-content").unwrap();
+        let archive = dir.join("demo-linux-arm64.tar.gz");
+        let tar_ok = Command::new("tar")
+            .args([
+                "-czf",
+                &archive.to_string_lossy(),
+                "-C",
+                &dir.to_string_lossy(),
+                "nested/demo-bin",
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(tar_ok, "tar command must succeed in test env");
+        let dest = dir.join("out-bin");
+        stage_downloaded_binary(&archive, "demo-linux-arm64.tar.gz", Some("demo-*"), &dest)
+            .unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"hello-binary-content");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -132,6 +132,10 @@ pub struct AiSettingsRow {
     pub medical_web_search_enabled: bool,
     pub server_access_mode: String,
     pub publish_domain: String,
+    pub chat_ai_enabled: bool,
+    pub ai_engine_kind: String,
+    pub ai_bind_mode: String,
+    pub ai_bind_host: String,
     pub updated_at: i64,
 }
 
@@ -146,6 +150,10 @@ pub struct AiSettingsView {
     pub medical_web_search_enabled: bool,
     pub server_access_mode: String,
     pub publish_domain: String,
+    pub chat_ai_enabled: bool,
+    pub ai_engine_kind: String,
+    pub ai_bind_mode: String,
+    pub ai_bind_host: String,
     pub updated_at: i64,
 }
 
@@ -161,6 +169,10 @@ impl From<&AiSettingsRow> for AiSettingsView {
             medical_web_search_enabled: r.medical_web_search_enabled,
             server_access_mode: r.server_access_mode.clone(),
             publish_domain: r.publish_domain.clone(),
+            chat_ai_enabled: r.chat_ai_enabled,
+            ai_engine_kind: r.ai_engine_kind.clone(),
+            ai_bind_mode: r.ai_bind_mode.clone(),
+            ai_bind_host: r.ai_bind_host.clone(),
             updated_at: r.updated_at,
         }
     }
@@ -502,6 +514,16 @@ impl HallDb {
             "#,
         )
         .map_err(|e| format!("Gagal inisialisasi skema hall.db: {e}"))?;
+
+        let migrations = [
+            "ALTER TABLE ai_settings ADD COLUMN chat_ai_enabled INTEGER NOT NULL DEFAULT 1",
+            "ALTER TABLE ai_settings ADD COLUMN ai_engine_kind TEXT NOT NULL DEFAULT '9router_go'",
+            "ALTER TABLE ai_settings ADD COLUMN ai_bind_mode TEXT NOT NULL DEFAULT 'local'",
+            "ALTER TABLE ai_settings ADD COLUMN ai_bind_host TEXT NOT NULL DEFAULT '127.0.0.1'",
+        ];
+        for sql in migrations {
+            let _ = conn.execute(sql, []);
+        }
         Ok(())
     }
 
@@ -709,7 +731,7 @@ impl HallDb {
         conn.query_row(
             "SELECT router_base_url, router_api_key_enc, hybrid_direct_fallback, auto_switch_threshold_pct,
                     per_user_rpm_limit, zero_id_enabled, medical_web_search_enabled, server_access_mode,
-                    publish_domain, updated_at
+                    publish_domain, chat_ai_enabled, ai_engine_kind, ai_bind_mode, ai_bind_host, updated_at
              FROM ai_settings WHERE id = 1",
             [],
             |r| {
@@ -723,11 +745,68 @@ impl HallDb {
                     medical_web_search_enabled: r.get::<_, i64>(6)? != 0,
                     server_access_mode: r.get(7)?,
                     publish_domain: r.get(8)?,
-                    updated_at: r.get(9)?,
+                    chat_ai_enabled: r.get::<_, i64>(9)? != 0,
+                    ai_engine_kind: r.get(10)?,
+                    ai_bind_mode: r.get(11)?,
+                    ai_bind_host: r.get(12)?,
+                    updated_at: r.get(13)?,
                 })
             },
         )
         .map_err(|e| format!("Gagal membaca ai_settings: {e}"))
+    }
+
+    pub fn save_ai_options(
+        &self,
+        chat_ai_enabled: bool,
+        ai_engine_kind: &str,
+        ai_bind_mode: &str,
+        ai_bind_host: &str,
+    ) -> Result<AiSettingsRow, String> {
+        let engine_clean = match ai_engine_kind.trim().to_ascii_lowercase().as_str() {
+            "none" => "none",
+            "9routerx" => "9routerx",
+            "ollama" => "ollama",
+            "manual_openai" => "manual_openai",
+            _ => "9router_go",
+        };
+        let bind_clean = match ai_bind_mode.trim().to_ascii_lowercase().as_str() {
+            "tailscale" => "tailscale",
+            "publish" => "publish",
+            _ => "local",
+        };
+        let host_clean = match bind_clean {
+            "tailscale" => {
+                let t = ai_bind_host.trim();
+                if t.is_empty() {
+                    "0.0.0.0"
+                } else {
+                    t
+                }
+            }
+            _ => "127.0.0.1",
+        };
+        let now = now_unix_i64();
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        conn.execute(
+            "UPDATE ai_settings
+             SET chat_ai_enabled = ?1,
+                 ai_engine_kind = ?2,
+                 ai_bind_mode = ?3,
+                 ai_bind_host = ?4,
+                 updated_at = ?5
+             WHERE id = 1",
+            params![
+                if chat_ai_enabled { 1 } else { 0 },
+                engine_clean,
+                bind_clean,
+                host_clean,
+                now
+            ],
+        )
+        .map_err(|e| format!("Gagal menyimpan opsi AI: {e}"))?;
+        drop(conn);
+        self.get_ai_settings()
     }
 
     pub fn save_ai_settings(

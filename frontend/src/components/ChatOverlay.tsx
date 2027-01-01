@@ -391,7 +391,7 @@ function DraftVerificationCard({
             type="button"
             disabled={submitting}
             onClick={handleConfirm}
-            className="cel-card inline-flex items-center justify-center gap-xs min-h-[44px] px-lg py-xs rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm disabled:opacity-60"
+            className="ios-tap cel-card inline-flex items-center justify-center gap-xs min-h-[44px] px-lg py-xs rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm disabled:opacity-60"
           >
             <Check className="w-4 h-4" aria-hidden="true" />
             <span>{submitting ? 'Menyimpan...' : 'Konfirmasi & Simpan'}</span>
@@ -400,7 +400,7 @@ function DraftVerificationCard({
             type="button"
             disabled={submitting}
             onClick={handleCancel}
-            className="inline-flex items-center justify-center gap-xs min-h-[44px] px-lg py-xs rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface disabled:opacity-60"
+            className="ios-tap inline-flex items-center justify-center gap-xs min-h-[44px] px-lg py-xs rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface disabled:opacity-60"
           >
             <X className="w-4 h-4" aria-hidden="true" />
             <span>Batal</span>
@@ -425,8 +425,24 @@ export function ChatOverlay({
   const [statusLabel, setStatusLabel] = useState<string>('Siap');
   const [readyFlag, setReadyFlag] = useState<boolean>(true);
   const [zeroIdActive, setZeroIdActive] = useState<boolean>(true);
+  const [rendered, setRendered] = useState<boolean>(open);
+  const [closing, setClosing] = useState<boolean>(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      setClosing(false);
+    } else if (rendered) {
+      setClosing(true);
+      const timer = setTimeout(() => {
+        setRendered(false);
+        setClosing(false);
+      }, 220);
+      return () => clearTimeout(timer);
+    }
+  }, [open, rendered]);
 
   useEffect(() => {
     try {
@@ -468,7 +484,7 @@ export function ChatOverlay({
     }
   }, [messages, sending, open]);
 
-  if (!open) return null;
+  if (!rendered) return null;
 
   const sendMessageText = async (text: string) => {
     const trimmed = text.trim();
@@ -571,7 +587,9 @@ export function ChatOverlay({
       role="dialog"
       aria-modal="true"
       aria-labelledby="chat-overlay-title"
-      className="animate-chat-enter fixed inset-0 z-40 flex flex-col bg-light-surface dark:bg-dark-surface pt-[calc(env(safe-area-inset-top)+8px)] pb-[calc(env(safe-area-inset-bottom)+12px)] pl-[calc(env(safe-area-inset-left)+16px)] pr-[calc(env(safe-area-inset-right)+16px)]"
+      className={`${
+        closing ? 'animate-ios-sheet-out pointer-events-none' : 'animate-ios-sheet-in'
+      } fixed inset-0 z-40 flex flex-col bg-light-surface dark:bg-dark-surface pt-[calc(env(safe-area-inset-top)+8px)] pb-[calc(env(safe-area-inset-bottom)+12px)] pl-[calc(env(safe-area-inset-left)+16px)] pr-[calc(env(safe-area-inset-right)+16px)]`}
     >
       <header className="w-full max-w-2xl mx-auto flex items-center justify-between gap-sm pb-md border-b border-light-outline-variant dark:border-dark-outline-variant">
         <div className="flex items-center gap-sm min-w-0">
@@ -579,7 +597,7 @@ export function ChatOverlay({
             type="button"
             onClick={onClose}
             aria-label="Kembali ke beranda"
-            className="inline-flex items-center justify-center gap-xs min-h-[44px] min-w-[44px] px-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface"
+            className="ios-tap inline-flex items-center justify-center gap-xs min-h-[44px] min-w-[44px] px-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface"
           >
             <ArrowLeft className="w-4 h-4" aria-hidden="true" />
             <span className="hidden sm:inline">Home</span>
@@ -618,7 +636,7 @@ export function ChatOverlay({
           onClick={handleClearSession}
           disabled={messages.length === 0}
           aria-label="Bersihkan percakapan sesi ini"
-          className="inline-flex items-center justify-center gap-xs min-h-[44px] min-w-[44px] px-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface disabled:opacity-40"
+          className="ios-tap inline-flex items-center justify-center gap-xs min-h-[44px] min-w-[44px] px-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface disabled:opacity-40"
         >
           <Trash2 className="w-4 h-4" aria-hidden="true" />
           <span className="hidden sm:inline">Bersihkan</span>
@@ -627,7 +645,7 @@ export function ChatOverlay({
 
       <main className="flex-1 w-full max-w-2xl mx-auto overflow-y-auto py-md space-y-md">
         {messages.length === 0 && (
-          <div className="cel-card bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline rounded-card p-lg space-y-md">
+          <div className="animate-ios-tab-enter cel-card bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline rounded-card p-lg space-y-md">
             <h3 className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface">
               Satu percakapan untuk membuka aplikasi, mencatat, dan tanya kesehatan
             </h3>
@@ -644,7 +662,7 @@ export function ChatOverlay({
                   key={example}
                   type="button"
                   onClick={() => sendMessageText(example)}
-                  className="text-left min-h-[44px] px-md py-sm rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-body text-body-md text-light-on-surface dark:text-dark-on-surface hover:border-light-primary dark:hover:border-dark-primary transition-colors"
+                  className="ios-tap text-left min-h-[44px] px-md py-sm rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-body text-body-md text-light-on-surface dark:text-dark-on-surface hover:border-light-primary dark:hover:border-dark-primary"
                 >
                   {example}
                 </button>
@@ -656,7 +674,7 @@ export function ChatOverlay({
         {messages.map((msg) => (
           <div
             key={msg.id}
-            className={`flex flex-col gap-sm ${
+            className={`animate-ios-tab-enter flex flex-col gap-sm ${
               msg.role === 'user' ? 'items-end' : 'items-start'
             }`}
           >
@@ -762,7 +780,7 @@ export function ChatOverlay({
                     type="button"
                     disabled={launchingSlug === msg.app_card.slug}
                     onClick={() => handleOpenAppCard(msg.app_card!)}
-                    className="mt-sm inline-flex items-center justify-center gap-xs min-h-[44px] px-md py-xs rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm w-full"
+                    className="ios-tap mt-sm inline-flex items-center justify-center gap-xs min-h-[44px] px-md py-xs rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm w-full"
                   >
                     <Play className="w-4 h-4" aria-hidden="true" />
                     <span>
@@ -819,7 +837,7 @@ export function ChatOverlay({
           type="submit"
           disabled={sending || !input.trim()}
           aria-label="Kirim pesan"
-          className="cel-card inline-flex items-center justify-center min-w-[44px] min-h-[44px] px-md rounded-input bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm disabled:opacity-50"
+          className="ios-tap cel-card inline-flex items-center justify-center min-w-[44px] min-h-[44px] px-md rounded-input bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm disabled:opacity-50"
         >
           <Send className="w-4 h-4" aria-hidden="true" />
         </button>

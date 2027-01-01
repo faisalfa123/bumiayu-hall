@@ -6,6 +6,7 @@ export interface ProxyConfigGenInput {
   scheme: 'https' | 'http' | string;
   hallPort: number;
   tiles: TileItem[];
+  aiRouterPort?: number | null;
 }
 
 export function buildSslipDomain(ip: string): string {
@@ -29,6 +30,7 @@ export function generateCaddyfile({
   scheme,
   hallPort,
   tiles,
+  aiRouterPort,
 }: ProxyConfigGenInput): string {
   const domain = baseDomain.trim().replace(/^\.+|\.+$/g, '') || 'home.bumiayu.lan';
   const activeScheme = scheme === 'http' ? 'http' : 'https';
@@ -44,14 +46,32 @@ export function generateCaddyfile({
     `}`,
   ];
 
+  let hasRouterTile = false;
   for (const t of tiles) {
     const sub = sanitizeSubdomainSlug(t.slug);
+    if (sub === '9router' || sub === '9router-go' || sub === '9routerx') {
+      hasRouterTile = true;
+    }
     const upstream = cleanUpstream(t.target_url);
     blocks.push(
       ``,
       `# ${t.name} (${t.category})`,
       `${prefix}${sub}.${domain} {`,
       `    reverse_proxy ${upstream}`,
+      `    header {`,
+      `        -X-Frame-Options`,
+      `        Content-Security-Policy "frame-ancestors 'self' ${hallOrigin}"`,
+      `    }`,
+      `}`
+    );
+  }
+
+  if (aiRouterPort && !hasRouterTile) {
+    blocks.push(
+      ``,
+      `# AI Router Gateway (9router)`,
+      `${prefix}9router.${domain} {`,
+      `    reverse_proxy 127.0.0.1:${aiRouterPort}`,
       `    header {`,
       `        -X-Frame-Options`,
       `        Content-Security-Policy "frame-ancestors 'self' ${hallOrigin}"`,
@@ -68,6 +88,7 @@ export function generateNginxConfig({
   scheme,
   hallPort,
   tiles,
+  aiRouterPort,
 }: ProxyConfigGenInput): string {
   const domain = baseDomain.trim().replace(/^\.+|\.+$/g, '') || 'home.bumiayu.lan';
   const activeScheme = scheme === 'http' ? 'http' : 'https';
@@ -119,12 +140,28 @@ export function generateNginxConfig({
     buildServerBlock(`hall.${domain}`, `http://127.0.0.1:${hallPort}`, 'Bumiayu Hall', false),
   ];
 
+  let hasRouterTile = false;
   for (const t of tiles) {
     const sub = sanitizeSubdomainSlug(t.slug);
+    if (sub === '9router' || sub === '9router-go' || sub === '9routerx') {
+      hasRouterTile = true;
+    }
     const upstream = cleanUpstream(t.target_url);
     sections.push(
       '',
       buildServerBlock(`${sub}.${domain}`, upstream, `${t.name} (${t.category})`, true)
+    );
+  }
+
+  if (aiRouterPort && !hasRouterTile) {
+    sections.push(
+      '',
+      buildServerBlock(
+        `9router.${domain}`,
+        `http://127.0.0.1:${aiRouterPort}`,
+        'AI Router Gateway',
+        true
+      )
     );
   }
 

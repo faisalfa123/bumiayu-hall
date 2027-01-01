@@ -41,6 +41,10 @@ export function AdminAiSettings({
 
   // Overview state
   const [overview, setOverview] = useState<AiAdminOverview | null>(null);
+  const [chatAiEnabled, setChatAiEnabled] = useState(true);
+  const [aiEngineKind, setAiEngineKind] = useState('9router_go');
+  const [aiBindMode, setAiBindMode] = useState<'local' | 'tailscale' | 'publish'>('local');
+  const [aiBindHost, setAiBindHost] = useState('127.0.0.1');
   const [routerUrl, setRouterUrl] = useState('http://127.0.0.1:20130/v1');
   const [routerKey, setRouterKey] = useState('');
   const [hybridFallback, setHybridFallback] = useState(true);
@@ -50,6 +54,11 @@ export function AdminAiSettings({
   const [medicalWebEnabled, setMedicalWebEnabled] = useState(true);
   const [accessMode, setAccessMode] = useState<'private' | 'publish'>('private');
   const [publishDomain, setPublishDomain] = useState('');
+  const [testingConn, setTestingConn] = useState(false);
+  const [connResult, setConnResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [applyingBind, setApplyingBind] = useState(false);
+  const [bindResult, setBindResult] = useState<string>('');
+  const [computedDashboardUrl, setComputedDashboardUrl] = useState<string>('');
 
   // Add model form
   const [newModelId, setNewModelId] = useState('');
@@ -107,6 +116,11 @@ export function AdminAiSettings({
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data: AiAdminOverview = await res.json();
       setOverview(data);
+      setChatAiEnabled(data.settings.chat_ai_enabled ?? true);
+      setAiEngineKind(data.settings.ai_engine_kind || '9router_go');
+      const bm = data.settings.ai_bind_mode;
+      setAiBindMode(bm === 'tailscale' || bm === 'publish' ? bm : 'local');
+      setAiBindHost(data.settings.ai_bind_host || '127.0.0.1');
       setRouterUrl(data.settings.router_base_url);
       setHybridFallback(data.settings.hybrid_direct_fallback);
       setThresholdPct(data.settings.auto_switch_threshold_pct);
@@ -174,8 +188,8 @@ export function AdminAiSettings({
   useEffect(() => {
     if (!adminToken) return;
     loadOverview();
+    loadAccessStatus();
     if (subTab === 'privacy') loadRagData();
-    if (subTab === 'access') loadAccessStatus();
     if (subTab === 'deps' && !depsReport) scanDeps();
   }, [adminToken, subTab, loadOverview, loadRagData, loadAccessStatus, scanDeps, depsReport]);
 
@@ -184,6 +198,10 @@ export function AdminAiSettings({
     publish_domain?: string;
     zero_id_enabled?: boolean;
     medical_web_search_enabled?: boolean;
+    chat_ai_enabled?: boolean;
+    ai_engine_kind?: string;
+    ai_bind_mode?: 'local' | 'tailscale' | 'publish';
+    ai_bind_host?: string;
   }) => {
     const res = await fetch('/api/v2/admin/ai/settings', {
       method: 'PUT',
@@ -199,6 +217,10 @@ export function AdminAiSettings({
           override?.medical_web_search_enabled ?? medicalWebEnabled,
         server_access_mode: override?.server_access_mode ?? accessMode,
         publish_domain: override?.publish_domain ?? publishDomain,
+        chat_ai_enabled: override?.chat_ai_enabled ?? chatAiEnabled,
+        ai_engine_kind: override?.ai_engine_kind ?? aiEngineKind,
+        ai_bind_mode: override?.ai_bind_mode ?? aiBindMode,
+        ai_bind_host: override?.ai_bind_host ?? aiBindHost,
       }),
     });
     const data = await res.json();
@@ -210,6 +232,58 @@ export function AdminAiSettings({
       await onReloadAll();
     } else {
       onNotify(data.error || 'Gagal menyimpan pengaturan.');
+    }
+  };
+
+  const handleTestConnection = async () => {
+    setTestingConn(true);
+    setConnResult(null);
+    try {
+      const res = await fetch('/api/v2/admin/ai/test-connection', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({ endpoint: routerUrl }),
+      });
+      const data = await res.json();
+      setConnResult({
+        ok: Boolean(data.ok),
+        text: `${data.status_code ? `HTTP ${data.status_code}: ` : ''}${data.message || 'Selesai.'}`,
+      });
+    } catch {
+      setConnResult({
+        ok: false,
+        text: 'Gagal menghubungi server Bumiayu Hall untuk menguji endpoint.',
+      });
+    } finally {
+      setTestingConn(false);
+    }
+  };
+
+  const handleApplyBind = async () => {
+    setApplyingBind(true);
+    setBindResult('');
+    try {
+      const res = await fetch('/api/v2/admin/ai/apply-bind', {
+        method: 'POST',
+        headers: authHeaders(true),
+        body: JSON.stringify({
+          ai_bind_mode: aiBindMode,
+          ai_bind_host: aiBindMode === 'tailscale' ? aiBindHost : '127.0.0.1',
+          ai_engine_kind: aiEngineKind,
+        }),
+      });
+      const data = await res.json();
+      if (data.dashboard_url) {
+        setComputedDashboardUrl(data.dashboard_url);
+      }
+      setBindResult(data.message || data.error || 'Binding selesai.');
+      onNotify(data.message || 'Mode akses router diperbarui.');
+      await loadOverview();
+      await onReloadAll();
+    } catch {
+      setBindResult('Gagal menerapkan binding router AI.');
+    } finally {
+      setApplyingBind(false);
     }
   };
 
@@ -437,7 +511,7 @@ export function AdminAiSettings({
             role="tab"
             aria-selected={subTab === key}
             onClick={() => setSubTab(key)}
-            className={`min-h-[44px] px-md py-xs rounded-pill border font-label text-label-sm transition-colors ${
+            className={`ios-tap min-h-[44px] px-md py-xs rounded-pill border font-label text-label-sm transition-colors ${
               subTab === key
                 ? 'bg-light-primary text-light-on-primary border-light-primary dark:bg-dark-primary dark:text-dark-on-primary dark:border-dark-primary'
                 : 'bg-light-surface-container-low text-light-on-surface border-light-outline dark:bg-dark-surface-container dark:text-dark-on-surface dark:border-dark-outline'
@@ -455,34 +529,74 @@ export function AdminAiSettings({
       )}
 
       {subTab === 'ai' && (
-        <div className="space-y-lg">
-          {/* Router status & config */}
-          <div className="p-md rounded-card bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-sm">
+        <div key="tab-ai" className="animate-ios-tab-enter space-y-lg">
+          {/* Chat AI opt-in, engine, binding & setup guide */}
+          <div className="p-md rounded-card bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-md">
             <div className="flex flex-wrap items-center justify-between gap-sm">
               <div>
                 <p className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface">
-                  Endpoint 9router-go Lokal
+                  Asisten Chat AI &amp; Gateway Lokal
                 </p>
                 <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   Status: {overview?.router_health.reachable ? 'Terjangkau' : 'Belum Terjangkau'} | Service:{' '}
                   {overview?.router_health.service_active ? 'Aktif' : 'Nonaktif / Read-Only'}
                 </p>
               </div>
-              <div className="flex gap-xs">
-                <button
-                  type="button"
-                  onClick={() => handleControlRouter('restart')}
-                  className="min-h-[44px] px-md rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-label text-label-sm"
-                >
-                  Restart
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => handleControlRouter('restart')}
+                className="ios-tap min-h-[44px] px-md rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-label text-label-sm"
+              >
+                Restart Router
+              </button>
             </div>
+
+            <label className="flex items-center gap-sm min-h-[44px] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={chatAiEnabled}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setChatAiEnabled(next);
+                  const nextEngine = next && aiEngineKind === 'none' ? '9router_go' : aiEngineKind;
+                  if (nextEngine !== aiEngineKind) setAiEngineKind(nextEngine);
+                  saveSettings({ chat_ai_enabled: next, ai_engine_kind: nextEngine });
+                }}
+                className="w-5 h-5 shrink-0"
+              />
+              <span className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+                Aktifkan Asisten Chat AI (bila mati, kolom pencarian Home menjadi filter aplikasi lokal biasa)
+              </span>
+            </label>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-sm">
               <div>
+                <label htmlFor="ai-engine-kind" className="block font-label text-label-sm mb-xs">
+                  Engine AI
+                </label>
+                <select
+                  id="ai-engine-kind"
+                  value={aiEngineKind}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setAiEngineKind(next);
+                    if (next === '9router_go') setRouterUrl('http://127.0.0.1:20130/v1');
+                    if (next === '9routerx') setRouterUrl('http://127.0.0.1:20128/v1');
+                    if (next === 'ollama') setRouterUrl('http://127.0.0.1:11434/v1');
+                    if (next === 'none') setChatAiEnabled(false);
+                  }}
+                  className={inputCls}
+                >
+                  <option value="9router_go">9router-go (rekomendasi ARM64, port 20130)</option>
+                  <option value="9routerx">9routerx (alternatif Go, port 20128)</option>
+                  <option value="ollama">Ollama lokal (OpenAI-compatible, port 11434)</option>
+                  <option value="manual_openai">Manual OpenAI-compatible (Groq / OpenRouter / Gemini)</option>
+                  <option value="none">Nonaktif (tanpa Chat AI)</option>
+                </select>
+              </div>
+              <div>
                 <label htmlFor="ai-router-url" className="block font-label text-label-sm mb-xs">
-                  Alamat 9router-go
+                  Alamat Endpoint AI
                 </label>
                 <input
                   id="ai-router-url"
@@ -536,22 +650,169 @@ export function AdminAiSettings({
               </div>
             </div>
 
+            <div className="space-y-sm pt-sm border-t border-light-outline-variant dark:border-dark-outline-variant">
+              <p className="font-label text-label-sm">
+                Mode Akses Jaringan Router AI (bisa diakses non-lokal)
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-sm">
+                {(
+                  [
+                    ['local', 'Lokal Saja', 'Bind 127.0.0.1 (paling aman)'],
+                    ['tailscale', 'Tailscale / LAN', 'Bind 0.0.0.0 atau IP VPN'],
+                    ['publish', 'Publik Domain', 'Subdomain 9router.<domain>'],
+                  ] as const
+                ).map(([mode, title, desc]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      setAiBindMode(mode);
+                      if (mode === 'tailscale' && aiBindHost === '127.0.0.1') {
+                        setAiBindHost('0.0.0.0');
+                      } else if (mode !== 'tailscale') {
+                        setAiBindHost('127.0.0.1');
+                      }
+                    }}
+                    className={`ios-tap min-h-[56px] p-sm rounded-sm border text-left ${
+                      aiBindMode === mode
+                        ? 'border-light-primary bg-light-surface-container-low dark:border-dark-primary dark:bg-dark-surface-container-low'
+                        : 'border-light-outline-variant dark:border-dark-outline-variant'
+                    }`}
+                  >
+                    <p className="font-card text-card-title">{title}</p>
+                    <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      {desc}
+                    </p>
+                  </button>
+                ))}
+              </div>
+              {aiBindMode === 'tailscale' && (
+                <div>
+                  <label htmlFor="ai-bind-host" className="block font-label text-label-sm mb-xs">
+                    IP Binding (kosongkan atau isi 0.0.0.0 untuk semua interface LAN/Tailscale)
+                  </label>
+                  <input
+                    id="ai-bind-host"
+                    type="text"
+                    value={aiBindHost}
+                    onChange={(e) => setAiBindHost(e.target.value)}
+                    placeholder="0.0.0.0 atau 100.x.x.x"
+                    className={inputCls}
+                  />
+                </div>
+              )}
+              <div className="flex flex-wrap gap-sm">
+                <button
+                  type="button"
+                  disabled={applyingBind}
+                  onClick={handleApplyBind}
+                  className="ios-tap min-h-[44px] px-md rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-primary dark:border-dark-primary font-label text-label-sm text-light-primary dark:text-dark-primary disabled:opacity-60"
+                >
+                  {applyingBind ? 'Menerapkan...' : 'Terapkan Binding & Restart Router'}
+                </button>
+                <button
+                  type="button"
+                  disabled={testingConn}
+                  onClick={handleTestConnection}
+                  className="ios-tap min-h-[44px] px-md rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-label text-label-sm disabled:opacity-60"
+                >
+                  {testingConn ? 'Menguji...' : 'Uji Koneksi Endpoint'}
+                </button>
+              </div>
+              {bindResult && (
+                <p role="status" className="font-body text-card-subtitle text-light-primary dark:text-dark-primary">
+                  {bindResult}
+                </p>
+              )}
+              {connResult && (
+                <p
+                  role="status"
+                  className={`font-body text-card-subtitle ${
+                    connResult.ok
+                      ? 'text-light-primary dark:text-dark-primary'
+                      : 'text-light-tertiary dark:text-dark-tertiary'
+                  }`}
+                >
+                  {connResult.text}
+                </p>
+              )}
+            </div>
+
+            {/* Panduan Setup Cepat */}
+            {(() => {
+              const port = aiEngineKind === '9routerx' ? 20128 : aiEngineKind === 'ollama' ? 11434 : 20130;
+              const fallbackIp = accessStatus?.tailscale_ip || window.location.hostname || '127.0.0.1';
+              const activeDashUrl =
+                computedDashboardUrl ||
+                (aiBindMode === 'publish' && publishDomain.trim()
+                  ? `https://9router.${publishDomain.trim()}`
+                  : aiBindMode === 'tailscale'
+                  ? `http://${aiBindHost && aiBindHost !== '0.0.0.0' ? aiBindHost : fallbackIp}:${port}`
+                  : `http://127.0.0.1:${port}`);
+              return (
+                <div className="p-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant space-y-xs">
+                  <p className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface">
+                    Panduan Setup Cepat ({aiEngineKind})
+                  </p>
+                  {aiEngineKind !== 'none' && aiEngineKind !== 'manual_openai' && (
+                    <p className="font-mono text-telemetry-mono-sm text-light-primary dark:text-dark-primary break-all">
+                      URL Dashboard: {activeDashUrl}
+                    </p>
+                  )}
+                  {aiEngineKind === '9router_go' && (
+                    <ol className="list-decimal list-inside space-y-1 font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      <li>Buka URL dashboard di atas (gunakan mode Tailscale atau Publik Domain bila membuka dari HP).</li>
+                      <li>Login awal menggunakan sandi default <code className="font-mono">123456</code>, lalu segera ganti sandi di pengaturan 9router-go.</li>
+                      <li>Hubungkan minimal satu provider tier gratis (mis. Groq, OpenRouter free, atau Gemini free).</li>
+                      <li>Buat API key gateway, tempel ke kolom API Key Gateway di atas, klik Simpan Pengaturan AI, lalu Uji Koneksi Endpoint.</li>
+                    </ol>
+                  )}
+                  {aiEngineKind === '9routerx' && (
+                    <ol className="list-decimal list-inside space-y-1 font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      <li>Pastikan service <code className="font-mono">bumiayu-9routerx.service</code> aktif pada port 20128.</li>
+                      <li>Buka URL dashboard di atas, sambungkan provider gratis pilihan Anda, dan salin API key.</li>
+                      <li>Pastikan Alamat Endpoint AI mengarah ke <code className="font-mono">http://127.0.0.1:20128/v1</code> lalu tekan Uji Koneksi Endpoint.</li>
+                    </ol>
+                  )}
+                  {aiEngineKind === 'ollama' && (
+                    <ol className="list-decimal list-inside space-y-1 font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      <li>Pastikan Ollama aktif di server atau perangkat LAN yang memiliki RAM cukup.</li>
+                      <li>Arahkan Alamat Endpoint AI ke <code className="font-mono">http://IP:11434/v1</code> dan tambahkan model lokal bertier <code className="font-mono">free</code> pada antrean fallback.</li>
+                      <li>Tekan Uji Koneksi Endpoint untuk memastikan respons HTTP 200 dari <code className="font-mono">/v1/models</code>.</li>
+                    </ol>
+                  )}
+                  {aiEngineKind === 'manual_openai' && (
+                    <ol className="list-decimal list-inside space-y-1 font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      <li>Aktifkan Mode Hybrid di bawah agar request dapat langsung menuju endpoint provider gratis tanpa router lokal.</li>
+                      <li>Tambahkan entri di bagian Urutan Fallback Model Gratis dengan jalur Direct OpenAI-compatible dan API key provider gratis.</li>
+                      <li>Bumiayu Hall tetap mengunci tier gratis saja (Hard Rp0 Lock) dan menyensor identitas sebelum dikirim.</li>
+                    </ol>
+                  )}
+                  {aiEngineKind === 'none' && (
+                    <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                      Chat AI sedang dinonaktifkan. Kolom pencarian di Home berubah menjadi filter cepat aplikasi lokal.
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
+
             <label className="flex items-center gap-sm min-h-[44px] cursor-pointer">
               <input
                 type="checkbox"
                 checked={hybridFallback}
                 onChange={(e) => setHybridFallback(e.target.checked)}
-                className="w-4 h-4"
+                className="w-4 h-4 shrink-0"
               />
               <span className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
-                Aktifkan Mode Hybrid (cadangan langsung ke provider gratis jika 9router-go offline)
+                Aktifkan Mode Hybrid (cadangan langsung ke provider gratis jika router lokal offline)
               </span>
             </label>
 
             <button
               type="button"
               onClick={() => saveSettings()}
-              className="cel-card inline-flex items-center gap-xs min-h-[44px] px-lg rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
+              className="ios-tap cel-card inline-flex items-center gap-xs min-h-[44px] px-lg rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
             >
               <Save className="w-4 h-4" aria-hidden="true" />
               <span>Simpan Pengaturan AI</span>
@@ -837,7 +1098,7 @@ export function AdminAiSettings({
       )}
 
       {subTab === 'privacy' && (
-        <div className="space-y-lg">
+        <div key="tab-privacy" className="animate-ios-tab-enter space-y-lg">
           <div className="p-md rounded-card bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-sm">
             <h4 className="font-card text-card-title">Status Sensor Zero-ID (PII Masking)</h4>
             <label className="flex items-center gap-sm min-h-[44px] cursor-pointer">
@@ -1073,7 +1334,10 @@ export function AdminAiSettings({
       )}
 
       {subTab === 'access' && (
-        <div className="p-md rounded-card bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-md">
+        <div
+          key="tab-access"
+          className="animate-ios-tab-enter p-md rounded-card bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-md"
+        >
           <h4 className="font-card text-card-title">Kontrol Akses Server</h4>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-sm">
             <button
@@ -1150,7 +1414,10 @@ export function AdminAiSettings({
       )}
 
       {subTab === 'deps' && (
-        <div className="p-md rounded-card bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-md">
+        <div
+          key="tab-deps"
+          className="animate-ios-tab-enter p-md rounded-card bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-md"
+        >
           <div className="flex flex-wrap items-center justify-between gap-sm">
             <div>
               <h4 className="font-card text-card-title">
