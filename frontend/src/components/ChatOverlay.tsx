@@ -4,10 +4,13 @@ import {
   ArrowLeft,
   Check,
   ExternalLink,
+  Eye,
+  EyeOff,
   Lock,
   Play,
   Send,
   Shield,
+  Smartphone,
   Trash2,
   Unlock,
   UserCheck,
@@ -17,9 +20,12 @@ import {
   AppLaunchCard,
   BridgeAccountOption,
   BridgeCategoryOption,
+  BridgeDeviceSessionView,
+  BridgeDirectoryUser,
   BridgeProfilePublicView,
   ChatApiResponse,
   ChatMessage,
+  DeviceStatusResponse,
   PendingDraft,
 } from '../types';
 import { AppLogo } from './AppLogo';
@@ -27,6 +33,7 @@ import { AppLogo } from './AppLogo';
 const SESSION_KEY = 'bumiayu_chat_session_v1';
 const ACTIVE_PROFILE_KEY = 'bumiayu_active_bridge_profile_v1';
 const PROFILE_TOKENS_KEY = 'bumiayu_bridge_profile_tokens_v1';
+const DEVICE_TOKEN_KEY = 'bumiayu_bridge_device_token_v1';
 
 interface ChatOverlayProps {
   open: boolean;
@@ -65,6 +72,41 @@ function loadStoredProfileTokens(): Record<string, string> {
   } catch {
     return {};
   }
+}
+
+function loadStoredDeviceToken(): string {
+  try {
+    return localStorage.getItem(DEVICE_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function detectShortDeviceLabel(): string {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const os = /iPhone/i.test(ua)
+    ? 'iPhone'
+    : /iPad/i.test(ua)
+    ? 'iPad'
+    : /Android/i.test(ua)
+    ? 'Android'
+    : /Mac OS X/i.test(ua)
+    ? 'macOS'
+    : /Windows/i.test(ua)
+    ? 'Windows'
+    : /Linux/i.test(ua)
+    ? 'Linux'
+    : 'Perangkat';
+  const browser = /Edg\//i.test(ua)
+    ? 'Edge'
+    : /CriOS|Chrome\//i.test(ua)
+    ? 'Chrome'
+    : /FxiOS|Firefox\//i.test(ua)
+    ? 'Firefox'
+    : /Safari\//i.test(ua)
+    ? 'Safari'
+    : 'Browser';
+  return `${os} (${browser})`;
 }
 
 function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
@@ -194,19 +236,31 @@ function DraftVerificationCard({
   draft,
   activeProfileId,
   profileToken,
+  deviceToken,
+  masterConfiguredForApp,
+  isAppLinked,
   dmAccounts,
   dmCategories,
   onUpdateDraft,
   onRequireProfileUnlock,
+  onRequireAppLogin,
   onOpenSavedApp,
 }: {
   draft: PendingDraft;
   activeProfileId: string;
   profileToken: string;
+  deviceToken: string;
+  masterConfiguredForApp: boolean;
+  isAppLinked: boolean;
   dmAccounts: BridgeAccountOption[];
   dmCategories: BridgeCategoryOption[];
   onUpdateDraft: (updated: PendingDraft) => void;
   onRequireProfileUnlock: (profileId: string) => void;
+  onRequireAppLogin: (
+    appSlug: 'bugar' | 'dompetmungil',
+    draftIds: string[],
+    editsByDraft?: Record<string, Record<string, unknown>>
+  ) => void;
   onOpenSavedApp?: (slug: string) => Promise<void>;
 }) {
   const [submitting, setSubmitting] = useState(false);
@@ -333,6 +387,7 @@ function DraftVerificationCard({
 
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (profileToken) headers['X-Profile-Token'] = profileToken;
+      if (deviceToken) headers['X-Device-Token'] = deviceToken;
 
       const res = await fetch(
         `/api/v2/bridge/drafts/${encodeURIComponent(draft.id)}/confirm`,
@@ -343,6 +398,18 @@ function DraftVerificationCard({
         }
       );
       const data = await res.json();
+
+      if (res.status === 401 && data.needs_app_login) {
+        const targetSlug =
+          data.login_app === 'dompetmungil' || draft.target_app === 'dompetmungil'
+            ? 'dompetmungil'
+            : 'bugar';
+        setFeedback(
+          data.message || 'Belum login ke akun aplikasi. Catatan belum tersimpan ke database.'
+        );
+        onRequireAppLogin(targetSlug, [draft.id], { [draft.id]: edits });
+        return;
+      }
 
       if (res.status === 401 && data.needs_profile_unlock) {
         setFeedback(data.message || 'Masukkan PIN profil untuk menyimpan draft ini.');
@@ -454,6 +521,21 @@ function DraftVerificationCard({
       <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
         {draft.summary}
       </p>
+
+      {isPending && masterConfiguredForApp && !isAppLinked && (
+        <div
+          role="status"
+          className="p-xs px-sm rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-tertiary dark:border-dark-tertiary flex items-start gap-xs"
+        >
+          <AlertTriangle
+            className="w-4 h-4 shrink-0 mt-0.5 text-light-tertiary dark:text-dark-tertiary"
+            aria-hidden="true"
+          />
+          <p className="font-body text-card-subtitle text-light-on-surface dark:text-dark-on-surface">
+            Belum login ke {draft.target_app === 'dompetmungil' ? 'DompetMungil' : 'Bugar'}. Catatan ini belum tersimpan ke database. Tekan Konfirmasi &amp; Simpan untuk login sekaligus menyimpan.
+          </p>
+        </div>
+      )}
 
       {isPending && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-sm">
@@ -988,7 +1070,7 @@ export function ChatOverlay({
   const [rendered, setRendered] = useState<boolean>(open);
   const [closing, setClosing] = useState<boolean>(false);
 
-  // Multi-profile Bridge v1 state
+  // Multi-profile Bridge v1 state (legacy fallback when Master Bridge is not active)
   const [profiles, setProfiles] = useState<BridgeProfilePublicView[]>([]);
   const [activeProfileId, setActiveProfileId] = useState<string>(loadStoredProfileId);
   const [profileTokens, setProfileTokens] = useState<Record<string, string>>(
@@ -1002,9 +1084,47 @@ export function ChatOverlay({
   const [unlockLoading, setUnlockLoading] = useState(false);
   const [pendingRetryText, setPendingRetryText] = useState<string | null>(null);
 
+  // v2.2.04 Master Bridge Device Session & Lazy 1-Step Login state
+  const [deviceToken, setDeviceToken] = useState<string>(loadStoredDeviceToken);
+  const [masterActive, setMasterActive] = useState<boolean>(false);
+  const [masterConfigured, setMasterConfigured] = useState<{
+    bugar: boolean;
+    dompetmungil: boolean;
+  }>({ bugar: false, dompetmungil: false });
+  const [deviceSession, setDeviceSession] = useState<BridgeDeviceSessionView | null>(null);
+  const [peerDevices, setPeerDevices] = useState<BridgeDeviceSessionView[]>([]);
+  const [peerCount, setPeerCount] = useState<number>(0);
+
+  const [accountModalOpen, setAccountModalOpen] = useState<boolean>(false);
+  const [accountModalMsg, setAccountModalMsg] = useState<string>('');
+  const [accountModalBusy, setAccountModalBusy] = useState<boolean>(false);
+
+  const [loginModalApp, setLoginModalApp] = useState<'bugar' | 'dompetmungil' | null>(null);
+  const [loginDirectory, setLoginDirectory] = useState<BridgeDirectoryUser[]>([]);
+  const [loginDirLoading, setLoginDirLoading] = useState<boolean>(false);
+  const [loginDirError, setLoginDirError] = useState<string>('');
+  const [loginUsername, setLoginUsername] = useState<string>('');
+  const [loginPassword, setLoginPassword] = useState<string>('');
+  const [loginShowPassword, setLoginShowPassword] = useState<boolean>(false);
+  const [loginSubmitting, setLoginSubmitting] = useState<boolean>(false);
+  const [loginError, setLoginError] = useState<string>('');
+  const [pendingLoginConfirm, setPendingLoginConfirm] = useState<{
+    draftIds: string[];
+    editsByDraft?: Record<string, Record<string, unknown>>;
+  } | null>(null);
+
   const inputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const pinInputRef = useRef<HTMLInputElement>(null);
+  const loginUserRef = useRef<HTMLInputElement>(null);
+
+  const persistDeviceToken = useCallback((tok: string) => {
+    setDeviceToken(tok);
+    try {
+      if (tok) localStorage.setItem(DEVICE_TOKEN_KEY, tok);
+      else localStorage.removeItem(DEVICE_TOKEN_KEY);
+    } catch {}
+  }, []);
 
   const persistProfileId = useCallback((id: string) => {
     setActiveProfileId(id);
@@ -1022,6 +1142,79 @@ export function ChatOverlay({
       return next;
     });
   }, []);
+
+  const loadDeviceStatus = useCallback(
+    async (tokOverride?: string): Promise<DeviceStatusResponse | null> => {
+      const tok = tokOverride !== undefined ? tokOverride : deviceToken;
+      try {
+        const res = await fetch('/api/v2/bridge/device/status', {
+          headers: tok ? { 'X-Device-Token': tok } : {},
+        });
+        if (!res.ok) return null;
+        const d: DeviceStatusResponse = await res.json();
+        setMasterActive(Boolean(d.master_active));
+        setMasterConfigured({
+          bugar: Boolean(d.master_configured?.bugar),
+          dompetmungil: Boolean(d.master_configured?.dompetmungil),
+        });
+        setDeviceSession(d.session || null);
+        setPeerDevices(Array.isArray(d.peer_devices) ? d.peer_devices : []);
+        setPeerCount(typeof d.peer_count === 'number' ? d.peer_count : 0);
+        if (tok && !d.session) {
+          persistDeviceToken('');
+        }
+        if (d.master_active) {
+          setDmAccounts(Array.isArray(d.dm_accounts) ? d.dm_accounts : []);
+          setDmCategories(Array.isArray(d.dm_categories) ? d.dm_categories : []);
+        }
+        return d;
+      } catch {
+        return null;
+      }
+    },
+    [deviceToken, persistDeviceToken]
+  );
+
+  const openAppLoginModal = useCallback(
+    async (
+      appSlug: 'bugar' | 'dompetmungil',
+      draftIds: string[] = [],
+      editsByDraft?: Record<string, Record<string, unknown>>
+    ) => {
+      setLoginModalApp(appSlug);
+      setLoginError('');
+      setLoginPassword('');
+      setLoginShowPassword(false);
+      setLoginDirError('');
+      setLoginDirectory([]);
+      setPendingLoginConfirm(
+        draftIds.length > 0 ? { draftIds, editsByDraft } : null
+      );
+      setLoginDirLoading(true);
+      try {
+        const res = await fetch(
+          `/api/v2/bridge/device/directory?app=${encodeURIComponent(appSlug)}`
+        );
+        const d = await res.json();
+        if (res.ok && d.ok && Array.isArray(d.users)) {
+          setLoginDirectory(d.users);
+          if (d.users.length === 1 && d.users[0]?.username) {
+            setLoginUsername(d.users[0].username);
+          }
+        } else {
+          setLoginDirError(
+            d.error || 'Daftar akun belum bisa dimuat. Anda tetap dapat mengetik username manual.'
+          );
+        }
+      } catch {
+        setLoginDirError('Tidak dapat memuat daftar akun. Ketik username manual.');
+      } finally {
+        setLoginDirLoading(false);
+        setTimeout(() => loginUserRef.current?.focus(), 60);
+      }
+    },
+    []
+  );
 
   const loadProfileMeta = useCallback(
     async (profileId: string, tokenOverride?: string) => {
@@ -1090,30 +1283,33 @@ export function ChatOverlay({
         setReadyFlag(false);
       });
 
-    fetch('/api/v2/bridge/profiles')
-      .then((r) => r.json())
-      .then((d) => {
-        const list: BridgeProfilePublicView[] = Array.isArray(d.profiles) ? d.profiles : [];
-        setProfiles(list);
-        if (list.length > 0) {
-          const stored = loadStoredProfileId();
-          const chosen =
-            list.find((p) => p.id === stored) ||
-            list.find((p) => p.is_default) ||
-            list[0];
-          if (chosen && chosen.id !== stored) {
-            persistProfileId(chosen.id);
+    loadDeviceStatus().then((status) => {
+      if (status?.master_active) return;
+      fetch('/api/v2/bridge/profiles')
+        .then((r) => r.json())
+        .then((d) => {
+          const list: BridgeProfilePublicView[] = Array.isArray(d.profiles) ? d.profiles : [];
+          setProfiles(list);
+          if (list.length > 0) {
+            const stored = loadStoredProfileId();
+            const chosen =
+              list.find((p) => p.id === stored) ||
+              list.find((p) => p.is_default) ||
+              list[0];
+            if (chosen && chosen.id !== stored) {
+              persistProfileId(chosen.id);
+            }
+            if (chosen) {
+              loadProfileMeta(chosen.id);
+            }
           }
-          if (chosen) {
-            loadProfileMeta(chosen.id);
-          }
-        }
-      })
-      .catch(() => {});
+        })
+        .catch(() => {});
+    });
 
     const t = setTimeout(() => inputRef.current?.focus(), 60);
     return () => clearTimeout(t);
-  }, [open, persistProfileId, loadProfileMeta]);
+  }, [open, persistProfileId, loadProfileMeta, loadDeviceStatus]);
 
   useEffect(() => {
     if (unlockModalProfileId) {
@@ -1126,7 +1322,15 @@ export function ChatOverlay({
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (unlockModalProfileId) {
+        if (loginModalApp) {
+          setLoginModalApp(null);
+          setLoginPassword('');
+          setLoginError('');
+          setPendingLoginConfirm(null);
+        } else if (accountModalOpen) {
+          setAccountModalOpen(false);
+          setAccountModalMsg('');
+        } else if (unlockModalProfileId) {
           setUnlockModalProfileId(null);
           setUnlockPin('');
           setUnlockError('');
@@ -1137,7 +1341,7 @@ export function ChatOverlay({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, unlockModalProfileId, onClose]);
+  }, [open, loginModalApp, accountModalOpen, unlockModalProfileId, onClose]);
 
   useEffect(() => {
     if (open) {
@@ -1201,6 +1405,7 @@ export function ChatOverlay({
         .map((m) => ({ role: m.role, content: m.content }));
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (ptok) headers['X-Profile-Token'] = ptok;
+      if (deviceToken) headers['X-Device-Token'] = deviceToken;
 
       const res = await fetch('/api/v2/chat', {
         method: 'POST',
@@ -1208,7 +1413,7 @@ export function ChatOverlay({
         body: JSON.stringify({
           message: trimmed,
           profile_name: userName,
-          profile_id: pid || undefined,
+          profile_id: masterActive ? undefined : pid || undefined,
           history: historyPayload,
         }),
       });
@@ -1248,6 +1453,12 @@ export function ChatOverlay({
         ts: Date.now(),
       };
       setMessages((prev) => [...prev, assistantMsg]);
+
+      if (data.needs_app_login && data.login_app) {
+        const targetSlug =
+          data.login_app === 'dompetmungil' ? 'dompetmungil' : 'bugar';
+        openAppLoginModal(targetSlug, data.pending_draft_ids || []);
+      }
     } catch {
       setMessages((prev) => [
         ...prev,
@@ -1261,6 +1472,223 @@ export function ChatOverlay({
       ]);
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleAppLoginSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!loginModalApp || !loginUsername.trim() || !loginPassword) return;
+    setLoginSubmitting(true);
+    setLoginError('');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (deviceToken) headers['X-Device-Token'] = deviceToken;
+      const res = await fetch('/api/v2/bridge/device/link', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          app: loginModalApp,
+          username: loginUsername.trim(),
+          password: loginPassword,
+          device_label: detectShortDeviceLabel(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setLoginError(data.error || 'Username atau password tidak sesuai.');
+        return;
+      }
+
+      const effectiveTok =
+        typeof data.device_token === 'string' && data.device_token
+          ? data.device_token
+          : deviceToken;
+      if (typeof data.device_token === 'string' && data.device_token) {
+        persistDeviceToken(data.device_token);
+      }
+      if (data.session) setDeviceSession(data.session);
+      if (Array.isArray(data.peer_devices)) setPeerDevices(data.peer_devices);
+      if (typeof data.peer_count === 'number') setPeerCount(data.peer_count);
+      if (Array.isArray(data.dm_accounts)) setDmAccounts(data.dm_accounts);
+      if (Array.isArray(data.dm_categories)) setDmCategories(data.dm_categories);
+
+      const queued = pendingLoginConfirm;
+      const appJustLinked = loginModalApp;
+      setLoginModalApp(null);
+      setLoginPassword('');
+      setPendingLoginConfirm(null);
+
+      await loadDeviceStatus(effectiveTok);
+
+      if (queued && queued.draftIds.length > 0) {
+        const autoSavedMsgs: string[] = [];
+        const autoFailMsgs: string[] = [];
+        for (const did of queued.draftIds) {
+          const edits = queued.editsByDraft?.[did];
+          const cRes = await fetch(
+            `/api/v2/bridge/drafts/${encodeURIComponent(did)}/confirm`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(effectiveTok ? { 'X-Device-Token': effectiveTok } : {}),
+              },
+              body: JSON.stringify({ edits }),
+            }
+          );
+          const cData = await cRes.json().catch(() => ({}));
+          if (cRes.ok && cData.ok) {
+            autoSavedMsgs.push(cData.message || 'Catatan berhasil disimpan.');
+            setMessages((prev) =>
+              prev.map((m) => {
+                if (!m.drafts) return m;
+                return {
+                  ...m,
+                  drafts: m.drafts.map((d) =>
+                    d.id === did
+                      ? {
+                          ...d,
+                          payload: edits ? { ...d.payload, ...edits } : d.payload,
+                          status: 'CONFIRMED',
+                          error_message: '',
+                        }
+                      : d
+                  ),
+                };
+              })
+            );
+          } else {
+            autoFailMsgs.push(cData.message || 'Gagal menyimpan catatan otomatis.');
+          }
+        }
+        const label = appJustLinked === 'dompetmungil' ? 'DompetMungil' : 'Bugar';
+        const noteParts = [`Perangkat berhasil ditautkan ke ${label}.`];
+        if (autoSavedMsgs.length > 0) noteParts.push(autoSavedMsgs.join(' '));
+        if (autoFailMsgs.length > 0) noteParts.push(`Catatan tertunda: ${autoFailMsgs.join(' ')}`);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `sys_${Date.now()}`,
+            role: 'assistant',
+            content: noteParts.join(' '),
+            ts: Date.now(),
+          },
+        ]);
+      }
+    } catch {
+      setLoginError('Gagal menghubungi server untuk menautkan akun.');
+    } finally {
+      setLoginSubmitting(false);
+    }
+  };
+
+  const handleWalletChange = async (walletId: string) => {
+    if (!deviceToken) return;
+    const found = dmAccounts.find((w) => w.id === walletId);
+    setAccountModalBusy(true);
+    setAccountModalMsg('');
+    try {
+      const res = await fetch('/api/v2/bridge/device/wallet', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Token': deviceToken,
+        },
+        body: JSON.stringify({
+          wallet_id: walletId,
+          wallet_name: found?.name || '',
+        }),
+      });
+      const d = await res.json();
+      if (res.ok && d.ok && d.session) {
+        setDeviceSession(d.session);
+        setAccountModalMsg('Dompet default perangkat diperbarui.');
+      } else {
+        setAccountModalMsg(d.error || 'Gagal menyimpan dompet default.');
+      }
+    } catch {
+      setAccountModalMsg('Gagal menghubungi server.');
+    } finally {
+      setAccountModalBusy(false);
+    }
+  };
+
+  const handleUnlinkApp = async (app: 'bugar' | 'dompetmungil' | 'all') => {
+    if (!deviceToken) return;
+    setAccountModalBusy(true);
+    setAccountModalMsg('');
+    try {
+      const res = await fetch('/api/v2/bridge/device/unlink', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Device-Token': deviceToken,
+        },
+        body: JSON.stringify({ app }),
+      });
+      const d = await res.json();
+      if (res.ok && d.ok) {
+        if (d.revoked) {
+          persistDeviceToken('');
+          setDeviceSession(null);
+          setPeerDevices([]);
+          setPeerCount(0);
+          setDmAccounts([]);
+          setDmCategories([]);
+          setAccountModalOpen(false);
+        } else {
+          setDeviceSession(d.session || null);
+          if (app === 'dompetmungil') {
+            setDmAccounts([]);
+            setDmCategories([]);
+          }
+          await loadDeviceStatus(deviceToken);
+          setAccountModalMsg(
+            `Tautan ${app === 'bugar' ? 'Bugar' : 'DompetMungil'} diputus pada perangkat ini.`
+          );
+        }
+      } else {
+        setAccountModalMsg(d.error || 'Gagal memutus tautan akun.');
+      }
+    } catch {
+      setAccountModalMsg('Gagal menghubungi server.');
+    } finally {
+      setAccountModalBusy(false);
+    }
+  };
+
+  const handleRevokePeerDevice = async (peerId: string) => {
+    if (!deviceToken) return;
+    setAccountModalBusy(true);
+    setAccountModalMsg('');
+    try {
+      const res = await fetch(
+        `/api/v2/bridge/device/sessions/${encodeURIComponent(peerId)}`,
+        {
+          method: 'DELETE',
+          headers: { 'X-Device-Token': deviceToken },
+        }
+      );
+      const d = await res.json();
+      if (res.ok && d.ok) {
+        if (d.self_revoked) {
+          persistDeviceToken('');
+          setDeviceSession(null);
+          setPeerDevices([]);
+          setPeerCount(0);
+          setAccountModalOpen(false);
+        } else {
+          setPeerDevices(Array.isArray(d.peer_devices) ? d.peer_devices : []);
+          setPeerCount(typeof d.peer_count === 'number' ? d.peer_count : 0);
+          setAccountModalMsg('Perangkat tersebut berhasil diputuskan.');
+        }
+      } else {
+        setAccountModalMsg(d.error || 'Gagal memutuskan perangkat.');
+      }
+    } catch {
+      setAccountModalMsg('Gagal menghubungi server.');
+    } finally {
+      setAccountModalBusy(false);
     }
   };
 
@@ -1415,70 +1843,163 @@ export function ChatOverlay({
         </button>
       </header>
 
-      {profiles.length > 0 && (
+      {masterActive ? (
         <div
-          aria-label="Pemilih profil akun Bridge"
+          aria-label="Status akun dan perangkat tertaut"
           className="w-full max-w-2xl mx-auto py-xs border-b border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-xs"
         >
-          <div className="flex items-center gap-xs min-w-0 flex-1">
-            <UserCheck
-              className="w-4 h-4 shrink-0 text-light-primary dark:text-dark-primary"
-              aria-hidden="true"
-            />
-            <label htmlFor="chat-profile-select" className="sr-only">
-              Pilih profil Bridge aktif
-            </label>
-            <select
-              id="chat-profile-select"
-              value={activeProfileId}
-              onChange={(e) => handleSelectProfile(e.target.value)}
-              className="min-h-[44px] max-w-full flex-1 px-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface"
-            >
-              {profiles.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.display_name}
-                  {p.bugar_connected ? ' | Bugar' : ''}
-                  {p.dm_connected ? ' | DompetMungil' : ''}
-                </option>
-              ))}
-            </select>
+          <div className="flex flex-wrap items-center gap-xs min-w-0">
+            {masterConfigured.bugar && (
+              <span
+                className={`inline-flex items-center gap-1 px-sm py-1 rounded-sm font-label text-label-sm ${
+                  deviceSession?.bugar_account_id
+                    ? 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-primary dark:text-dark-primary'
+                    : 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-tertiary dark:text-dark-tertiary border border-light-tertiary dark:border-dark-tertiary'
+                }`}
+              >
+                <UserCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate max-w-[180px]">
+                  {deviceSession?.bugar_account_id
+                    ? `Bugar: ${deviceSession.bugar_display_name || deviceSession.bugar_username}`
+                    : 'Bugar: Belum Login'}
+                </span>
+              </span>
+            )}
+            {masterConfigured.dompetmungil && (
+              <span
+                className={`inline-flex items-center gap-1 px-sm py-1 rounded-sm font-label text-label-sm ${
+                  deviceSession?.dm_account_id
+                    ? 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-primary dark:text-dark-primary'
+                    : 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-tertiary dark:text-dark-tertiary border border-light-tertiary dark:border-dark-tertiary'
+                }`}
+              >
+                <UserCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate max-w-[180px]">
+                  {deviceSession?.dm_account_id
+                    ? `DM: ${deviceSession.dm_display_name || deviceSession.dm_username}`
+                    : 'DM: Belum Login'}
+                </span>
+              </span>
+            )}
+            {peerCount > 1 && (
+              <span className="inline-flex items-center gap-1 px-sm py-1 rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant font-mono text-telemetry-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                <Smartphone className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Aktif di {peerCount} perangkat</span>
+              </span>
+            )}
           </div>
-          {activeProfile && (
-            <div className="flex items-center gap-xs shrink-0">
-              {activeProfile.has_pin && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPendingRetryText(null);
-                    setUnlockError('');
-                    setUnlockModalProfileId(activeProfile.id);
-                  }}
-                  aria-label={
-                    activeProfileToken
-                      ? 'Profil terbuka (klik untuk ganti/kunci ulang)'
-                      : 'Buka kunci PIN profil'
-                  }
-                  className="ios-tap inline-flex items-center gap-1 min-h-[44px] px-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-label text-label-sm"
-                >
-                  {activeProfileToken ? (
-                    <>
-                      <Unlock className="w-3.5 h-3.5 text-light-primary dark:text-dark-primary" aria-hidden="true" />
-                      <span>Terbuka</span>
-                    </>
-                  ) : (
-                    <>
-                      <Lock className="w-3.5 h-3.5 text-light-tertiary dark:text-dark-tertiary" aria-hidden="true" />
-                      <span>Buka PIN</span>
-                    </>
-                  )}
-                </button>
-              )}
-            </div>
-          )}
+          <div className="flex items-center gap-xs shrink-0">
+            {(masterConfigured.bugar && !deviceSession?.bugar_account_id) ||
+            (masterConfigured.dompetmungil && !deviceSession?.dm_account_id) ? (
+              <button
+                type="button"
+                onClick={() =>
+                  openAppLoginModal(
+                    masterConfigured.bugar && !deviceSession?.bugar_account_id
+                      ? 'bugar'
+                      : 'dompetmungil'
+                  )
+                }
+                className="ios-tap cel-card inline-flex items-center gap-1 min-h-[44px] px-md rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
+              >
+                <span>Login</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => {
+                setAccountModalMsg('');
+                setAccountModalOpen(true);
+              }}
+              className="ios-tap inline-flex items-center gap-1 min-h-[44px] px-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface"
+            >
+              <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Akun &amp; Perangkat</span>
+            </button>
+          </div>
         </div>
+      ) : (
+        profiles.length > 0 && (
+          <div
+            aria-label="Pemilih profil akun Bridge"
+            className="w-full max-w-2xl mx-auto py-xs border-b border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-xs"
+          >
+            <div className="flex items-center gap-xs min-w-0 flex-1">
+              <UserCheck
+                className="w-4 h-4 shrink-0 text-light-primary dark:text-dark-primary"
+                aria-hidden="true"
+              />
+              <label htmlFor="chat-profile-select" className="sr-only">
+                Pilih profil Bridge aktif
+              </label>
+              <select
+                id="chat-profile-select"
+                value={activeProfileId}
+                onChange={(e) => handleSelectProfile(e.target.value)}
+                className="min-h-[44px] max-w-full flex-1 px-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface"
+              >
+                {profiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.display_name}
+                    {p.bugar_connected ? ' | Bugar' : ''}
+                    {p.dm_connected ? ' | DompetMungil' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {activeProfile && (
+              <div className="flex items-center gap-xs shrink-0">
+                {activeProfile.has_pin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingRetryText(null);
+                      setUnlockError('');
+                      setUnlockModalProfileId(activeProfile.id);
+                    }}
+                    aria-label={
+                      activeProfileToken
+                        ? 'Profil terbuka (klik untuk ganti/kunci ulang)'
+                        : 'Buka kunci PIN profil'
+                    }
+                    className="ios-tap inline-flex items-center gap-1 min-h-[44px] px-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-label text-label-sm"
+                  >
+                    {activeProfileToken ? (
+                      <>
+                        <Unlock className="w-3.5 h-3.5 text-light-primary dark:text-dark-primary" aria-hidden="true" />
+                        <span>Terbuka</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-3.5 h-3.5 text-light-tertiary dark:text-dark-tertiary" aria-hidden="true" />
+                        <span>Buka PIN</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )
       )}
 
       <main className="flex-1 w-full max-w-2xl mx-auto overflow-y-auto py-md space-y-md">
+        {masterActive &&
+          ((masterConfigured.bugar && !deviceSession?.bugar_account_id) ||
+            (masterConfigured.dompetmungil && !deviceSession?.dm_account_id)) && (
+            <div
+              role="status"
+              className="p-sm px-md rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-tertiary dark:border-dark-tertiary flex items-start gap-sm"
+            >
+              <AlertTriangle
+                className="w-4 h-4 shrink-0 mt-0.5 text-light-tertiary dark:text-dark-tertiary"
+                aria-hidden="true"
+              />
+              <p className="font-body text-card-subtitle text-light-on-surface dark:text-dark-on-surface">
+                Belum login ke akun aplikasi. Catatan yang dibuat belum tersimpan ke database sampai Anda login.
+              </p>
+            </div>
+          )}
         {!readyFlag && statusLabel === 'Belum Terhubung' && (
           <div
             role="status"
@@ -1658,6 +2179,17 @@ export function ChatOverlay({
                         ? profileTokens[draft.profile_id] || ''
                         : activeProfileToken
                     }
+                    deviceToken={deviceToken}
+                    masterConfiguredForApp={
+                      draft.target_app === 'dompetmungil'
+                        ? masterConfigured.dompetmungil
+                        : masterConfigured.bugar
+                    }
+                    isAppLinked={
+                      draft.target_app === 'dompetmungil'
+                        ? Boolean(deviceSession?.dm_account_id)
+                        : Boolean(deviceSession?.bugar_account_id)
+                    }
                     dmAccounts={dmAccounts}
                     dmCategories={dmCategories}
                     onUpdateDraft={(updated) => handleUpdateDraft(msg.id, updated)}
@@ -1666,6 +2198,9 @@ export function ChatOverlay({
                       setUnlockError('');
                       setUnlockModalProfileId(pid);
                     }}
+                    onRequireAppLogin={(slug, ids, edits) =>
+                      openAppLoginModal(slug, ids, edits)
+                    }
                     onOpenSavedApp={onOpenSavedApp}
                   />
                 ))}
@@ -1792,6 +2327,389 @@ export function ChatOverlay({
                 className="ios-tap cel-card min-h-[44px] px-lg rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm disabled:opacity-60"
               >
                 {unlockLoading ? 'Memeriksa...' : 'Buka Profil'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {accountModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="account-device-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-md bg-black/60"
+        >
+          <div className="animate-ios-modal-in w-full max-w-md max-h-[88vh] overflow-y-auto cel-card bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline rounded-card p-lg space-y-md">
+            <div className="flex items-start justify-between gap-sm">
+              <h3
+                id="account-device-modal-title"
+                className="font-title text-header-title text-light-on-surface dark:text-dark-on-surface"
+              >
+                Akun &amp; Perangkat Saya
+              </h3>
+              <button
+                type="button"
+                aria-label="Tutup dialog akun dan perangkat"
+                onClick={() => {
+                  setAccountModalOpen(false);
+                  setAccountModalMsg('');
+                }}
+                className="ios-tap inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
+              >
+                <X className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="space-y-sm">
+              {(['bugar', 'dompetmungil'] as const).map((slug) => {
+                const configured =
+                  slug === 'bugar' ? masterConfigured.bugar : masterConfigured.dompetmungil;
+                if (!configured) return null;
+                const appLabel = slug === 'bugar' ? 'Bugar' : 'DompetMungil';
+                const linkedId =
+                  slug === 'bugar'
+                    ? deviceSession?.bugar_account_id
+                    : deviceSession?.dm_account_id;
+                const linkedName =
+                  slug === 'bugar'
+                    ? deviceSession?.bugar_display_name || deviceSession?.bugar_username
+                    : deviceSession?.dm_display_name || deviceSession?.dm_username;
+                return (
+                  <div
+                    key={slug}
+                    className="p-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant space-y-xs"
+                  >
+                    <div className="flex items-center justify-between gap-sm">
+                      <div className="min-w-0">
+                        <p className="font-card text-card-title">{appLabel}</p>
+                        <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                          {linkedId ? `Tertaut: ${linkedName}` : 'Belum login pada perangkat ini'}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 px-sm py-xs rounded-sm font-label text-label-sm ${
+                          linkedId
+                            ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
+                            : 'bg-light-surface-container-high dark:bg-dark-surface-container-high text-light-tertiary dark:text-dark-tertiary'
+                        }`}
+                      >
+                        {linkedId ? 'Tertaut' : 'Belum Login'}
+                      </span>
+                    </div>
+
+                    {slug === 'dompetmungil' && linkedId && dmAccounts.length > 0 && (
+                      <div className="pt-xs">
+                        <label
+                          htmlFor="device-default-wallet"
+                          className="block font-label text-label-sm mb-xs"
+                        >
+                          Dompet Default Transaksi
+                        </label>
+                        <select
+                          id="device-default-wallet"
+                          disabled={accountModalBusy}
+                          value={deviceSession?.dm_default_wallet_id || ''}
+                          onChange={(e) => handleWalletChange(e.target.value)}
+                          className="w-full min-h-[44px] px-sm rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-body text-body-md"
+                        >
+                          <option value="">Otomatis (dompet pertama)</option>
+                          {dmAccounts.map((acc) => (
+                            <option key={acc.id} value={acc.id}>
+                              {acc.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap gap-xs pt-xs">
+                      <button
+                        type="button"
+                        disabled={accountModalBusy}
+                        onClick={() => {
+                          setAccountModalOpen(false);
+                          openAppLoginModal(slug);
+                        }}
+                        className="ios-tap cel-card min-h-[44px] px-md rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm"
+                      >
+                        {linkedId ? 'Ganti Akun' : `Login ${appLabel}`}
+                      </button>
+                      {linkedId && (
+                        <button
+                          type="button"
+                          disabled={accountModalBusy}
+                          onClick={() => handleUnlinkApp(slug)}
+                          className="ios-tap min-h-[44px] px-md rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-danger dark:text-dark-danger"
+                        >
+                          Putus Koneksi
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {deviceSession && peerDevices.length > 0 && (
+              <div className="space-y-xs pt-xs border-t border-light-outline-variant dark:border-dark-outline-variant">
+                <p className="font-card text-card-title">
+                  Perangkat Aktif pada Akun Ini ({peerDevices.length})
+                </p>
+                <div className="space-y-xs">
+                  {peerDevices.map((peer) => {
+                    const isSelf = peer.id === deviceSession.id;
+                    return (
+                      <div
+                        key={peer.id}
+                        className="p-xs px-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex items-center justify-between gap-sm"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-label text-label-sm truncate">
+                            {peer.device_label || 'Perangkat Browser'}
+                            {isSelf ? ' (perangkat ini)' : ''}
+                          </p>
+                          <p className="font-mono text-telemetry-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            {peer.last_used_at
+                              ? new Date(peer.last_used_at * 1000).toLocaleDateString('id-ID')
+                              : '-'}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={accountModalBusy}
+                          onClick={() => handleRevokePeerDevice(peer.id)}
+                          className="ios-tap shrink-0 min-h-[44px] px-sm rounded-sm bg-light-surface dark:bg-dark-surface border border-light-danger dark:border-dark-danger font-label text-label-sm text-light-danger dark:text-dark-danger"
+                        >
+                          Putuskan
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {accountModalMsg && (
+              <p
+                role="status"
+                className="font-body text-card-subtitle text-light-primary dark:text-dark-primary"
+              >
+                {accountModalMsg}
+              </p>
+            )}
+
+            <div className="flex flex-wrap justify-between gap-sm pt-xs">
+              {deviceSession ? (
+                <button
+                  type="button"
+                  disabled={accountModalBusy}
+                  onClick={() => handleUnlinkApp('all')}
+                  className="ios-tap min-h-[44px] px-md rounded-sm bg-light-surface dark:bg-dark-surface border border-light-danger dark:border-dark-danger font-label text-label-sm text-light-danger dark:text-dark-danger"
+                >
+                  Putus Semua
+                </button>
+              ) : (
+                <span />
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setAccountModalOpen(false);
+                  setAccountModalMsg('');
+                }}
+                className="ios-tap min-h-[44px] px-md rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-label text-label-sm"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {loginModalApp && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="lazy-login-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-md bg-black/60"
+        >
+          <form
+            onSubmit={handleAppLoginSubmit}
+            className="animate-ios-modal-in w-full max-w-sm cel-card bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline rounded-card p-lg space-y-md"
+          >
+            <div className="flex items-start justify-between gap-sm">
+              <div className="min-w-0">
+                <h3
+                  id="lazy-login-title"
+                  className="font-title text-header-title text-light-on-surface dark:text-dark-on-surface"
+                >
+                  Login {loginModalApp === 'dompetmungil' ? 'DompetMungil' : 'Bugar'}
+                </h3>
+                <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  {pendingLoginConfirm?.draftIds.length
+                    ? 'Masuk sekali agar catatan tertunda langsung tersimpan ke akun Anda.'
+                    : 'Tautkan perangkat ini ke akun aplikasi Anda (berlaku 30 hari).'}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Tutup dialog login"
+                onClick={() => {
+                  setLoginModalApp(null);
+                  setLoginPassword('');
+                  setLoginError('');
+                  setPendingLoginConfirm(null);
+                }}
+                className="ios-tap inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
+              >
+                <X className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {loginDirLoading ? (
+              <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Memuat daftar akun...
+              </p>
+            ) : loginDirectory.length > 0 ? (
+              <div>
+                <label
+                  htmlFor="lazy-login-select"
+                  className="block font-label text-label-sm mb-xs"
+                >
+                  Pilih Akun Terdaftar
+                </label>
+                <select
+                  id="lazy-login-select"
+                  value={
+                    loginDirectory.some((u) => u.username === loginUsername)
+                      ? loginUsername
+                      : ''
+                  }
+                  onChange={(e) => {
+                    if (e.target.value) setLoginUsername(e.target.value);
+                  }}
+                  className="w-full min-h-[44px] px-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-body text-body-md"
+                >
+                  <option value="">Pilih dari daftar atau ketik manual</option>
+                  {loginDirectory.map((u) => (
+                    <option key={u.id} value={u.username}>
+                      {u.display_name || u.username} ({u.username})
+                      {u.is_app_admin ? ' [Admin]' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : loginDirError ? (
+              <p className="font-body text-card-subtitle text-light-tertiary dark:text-dark-tertiary">
+                {loginDirError}
+              </p>
+            ) : null}
+
+            <div>
+              <label
+                htmlFor="lazy-login-username"
+                className="block font-label text-label-sm mb-xs"
+              >
+                Username
+              </label>
+              <input
+                ref={loginUserRef}
+                id="lazy-login-username"
+                type="text"
+                autoComplete="username"
+                value={loginUsername}
+                onChange={(e) => setLoginUsername(e.target.value)}
+                placeholder="Masukkan username akun"
+                className="w-full min-h-[44px] px-md py-xs rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-body text-body-md focus:outline-none focus:border-light-primary dark:focus:border-dark-primary"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="lazy-login-password"
+                className="block font-label text-label-sm mb-xs"
+              >
+                Password
+              </label>
+              <div className="flex items-center gap-xs">
+                <input
+                  id="lazy-login-password"
+                  type={loginShowPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                  placeholder="Masukkan password akun"
+                  className="flex-1 min-h-[44px] px-md py-xs rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-body text-body-md focus:outline-none focus:border-light-primary dark:focus:border-dark-primary"
+                />
+                <button
+                  type="button"
+                  aria-label={
+                    loginShowPassword ? 'Sembunyikan password' : 'Tampilkan password'
+                  }
+                  onClick={() => setLoginShowPassword((v) => !v)}
+                  className="ios-tap inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm border border-light-outline dark:border-dark-outline"
+                >
+                  {loginShowPassword ? (
+                    <EyeOff className="w-4 h-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="w-4 h-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {loginError && (
+              <p
+                role="alert"
+                className="font-body text-card-subtitle text-light-danger dark:text-dark-danger"
+              >
+                {loginError}
+              </p>
+            )}
+
+            {onOpenSavedApp && (
+              <button
+                type="button"
+                onClick={() => {
+                  const target = loginModalApp;
+                  setLoginModalApp(null);
+                  setLoginPassword('');
+                  setPendingLoginConfirm(null);
+                  onOpenSavedApp(target);
+                }}
+                className="ios-tap w-full inline-flex items-center justify-center gap-xs min-h-[44px] px-md rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-secondary dark:text-dark-secondary"
+              >
+                <ExternalLink className="w-4 h-4" aria-hidden="true" />
+                <span>
+                  Buka {loginModalApp === 'dompetmungil' ? 'DompetMungil' : 'Bugar'} (Daftar Akun)
+                </span>
+              </button>
+            )}
+
+            <div className="flex justify-end gap-sm">
+              <button
+                type="button"
+                onClick={() => {
+                  setLoginModalApp(null);
+                  setLoginPassword('');
+                  setLoginError('');
+                  setPendingLoginConfirm(null);
+                }}
+                className="ios-tap min-h-[44px] px-md rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-label text-label-sm"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={loginSubmitting || !loginUsername.trim() || !loginPassword}
+                className="ios-tap cel-card min-h-[44px] px-lg rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm disabled:opacity-60"
+              >
+                {loginSubmitting
+                  ? 'Memeriksa...'
+                  : pendingLoginConfirm?.draftIds.length
+                  ? 'Login & Simpan'
+                  : 'Login'}
               </button>
             </div>
           </form>

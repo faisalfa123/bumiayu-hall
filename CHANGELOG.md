@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.2.04] - 2027-01-02
+### Added & Changed
+- **Arsitektur Master Bridge Token (1 Token per Aplikasi) & Sesi Perangkat (`src/db.rs`, `src/bridge.rs`, `src/v2_api.rs`, `src/main.rs`)**:
+  - Menambahkan tabel SQLite `bridge_master_config` (di-seed untuk `bugar` dan `dompetmungil`, menyimpan token Master `bhb_...` terenkripsi `ChaCha20Poly1305`) dan `bridge_device_sessions` (menyimpan hash SHA-256 dari token perangkat `bhd_...` dengan masa berlaku 30 hari, perbandingan constant-time, tanpa menyimpan token mentah maupun kata sandi pengguna).
+  - Menambahkan migrasi idempoten kolom `device_session_id` pada `pending_drafts` dan indeks `idx_device_sessions_active`. Tabel `bridge_profiles` lama tetap dipertahankan agar tidak ada data yang terhapus.
+  - Menambahkan helper `probe_bridge_master_app` (memverifikasi `is_master` atau scope `admin`), `fetch_bridge_directory_users`, `verify_bridge_user_credentials`, `fetch_bridge_meta_with_master`, `fetch_bridge_read_context_for_device`, `build_bugar_bridge_log_body`, `build_dm_bridge_tx_body`, dan `confirm_draft_with_master` (mengirim header `X-Bridge-Token`, `X-Bridge-Account-Id`, dan `Idempotency-Key: hall-draft-<id>`).
+  - Menambahkan endpoint Admin (wajib `X-Admin-Token`): `PUT /api/v2/admin/bridge/master`, `POST /api/v2/admin/bridge/master/:app/test`, `GET /api/v2/admin/bridge/devices`, `DELETE /api/v2/admin/bridge/devices/:id`, serta bidang `bridge_master` dan `bridge_devices` pada `GET /api/v2/admin/ai/overview`.
+  - Menambahkan endpoint Perangkat (`X-Device-Token`): `GET /api/v2/bridge/device/status`, `GET /api/v2/bridge/device/directory?app=`, `POST /api/v2/bridge/device/link`, `PUT /api/v2/bridge/device/wallet`, `POST /api/v2/bridge/device/unlink`, dan `DELETE /api/v2/bridge/device/sessions/:id` (validasi kepemilikan lintas perangkat, menolak pencabutan akun lain dengan HTTP `403`).
+  - Memperbarui `chat_handler` dan `confirm_draft_handler` agar ketika Master Bridge aktif, draft yang belum tertaut akun tetap berstatus `PENDING` dengan respons `HTTP 401 NEEDS_APP_LOGIN` (`needs_app_login: true`, `login_app`, `pending_draft_ids`), nama akun tertaut ikut disensor Zero-ID, dan konfirmasi lintas perangkat ditolak dengan `HTTP 409 DEVICE_MISMATCH`.
+- **UI Koneksi Bridge Master, Lazy 1-Step Login & Kontrol Multi-Perangkat (`frontend/src/types.ts`, `AdminAiSettings.tsx`, `ChatOverlay.tsx`)**:
+  - Menyembunyikan kartu manual multi-profil `v2.2.03` di tab Admin **Bridge & AI** dan menggantinya dengan **Koneksi Bridge Master (1 Token per Aplikasi)** untuk **Bugar** dan **DompetMungil** (input tersembunyi + tombol mata, **Simpan Token**, **Uji Koneksi**, **Hapus Token**, jumlah akun terdaftar, dan perintah CLI terminal) serta daftar **Perangkat Tertaut** dengan tombol **Cabut** 1 langkah.
+  - Mengganti pemilih profil lama di **ChatOverlay** dengan **Akun & Perangkat Strip** (status login Bugar/DompetMungil, badge `Aktif di N perangkat` bila lebih dari 1, banner peringatan belum login bahwa catatan belum tersimpan ke database, serta strip peringatan di dalam `DraftVerificationCard`).
+  - Menambahkan modal **Akun & Perangkat Saya** (status per aplikasi, Login/Ganti Akun, Putus Koneksi, dropdown dompet default DompetMungil, serta pencabutan mandiri perangkat lain) dan **Lazy 1-Step Login Modal** (dropdown direktori akun live + input username manual + password dengan tombol mata + tombol cepat **Buka Bugar / DompetMungil (Daftar Akun)**) yang langsung menyimpan otomatis draft tertunda begitu login berhasil.
+- **Versi, Pengujian & Dokumentasi (`VERSION`, `Cargo.toml`, `docs/AI_GUIDE.md`, `README.md`, `docs/ARCHITECTURE.md`)**:
+  - Menaikkan versi ke `2.2.04` (`Cargo.toml` `2.2.4`), menambahkan test integrasi `test_v2204_master_bridge_lazy_login_multidevice_and_admin_revoke`, dan memperbarui dokumentasi untuk pasangan rilis **Bugar `v0.1.9`** dan **DompetMungil `V04.04.003`**.
+
 ## [2.2.03] - 2027-01-02
 ### Fixed & Added
 - **Integrasi Bridge API v1 & Multi-Profil Anti Salah Akun (`src/db.rs`, `src/bridge.rs`, `src/v2_api.rs`, `src/main.rs`)**:

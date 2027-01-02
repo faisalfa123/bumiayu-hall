@@ -1,11 +1,12 @@
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
     Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::process::Command;
 
 use crate::ai_engine::{
@@ -13,16 +14,18 @@ use crate::ai_engine::{
     RATE_LIMIT_MSG,
 };
 use crate::bridge::{
-    confirm_draft_to_app, detect_chat_save_confirmation, enforce_anti_hallucination_reply,
-    extract_ai_drafts_block, fetch_bridge_meta_for_profile, fetch_bridge_read_context,
-    match_instant_app_launch, parse_and_store_local_drafts_for_profile, probe_bridge_app,
-    resolve_bridge_url, store_ai_extracted_drafts, BridgeProbeResult, ConfirmDraftRequest,
-    PendingDraftView,
+    confirm_draft_with_master, detect_chat_save_confirmation, enforce_anti_hallucination_reply,
+    extract_ai_drafts_block, fetch_bridge_directory_users, fetch_bridge_meta_for_profile,
+    fetch_bridge_meta_with_master, fetch_bridge_read_context,
+    fetch_bridge_read_context_for_device, get_decrypted_master_token, match_instant_app_launch,
+    parse_and_store_local_drafts_for_profile, probe_bridge_app, probe_bridge_master_app,
+    resolve_bridge_url, store_ai_extracted_drafts, verify_bridge_user_credentials,
+    BridgeProbeResult, ConfirmDraftRequest, PendingDraftView,
 };
 use crate::config::save_config;
 use crate::db::{
-    AiSettingsView, BridgeAppRow, BridgeProfileAdminView, BridgeProfilePublicView,
-    UpsertBridgeProfileInput, UpsertModelInput,
+    AiSettingsView, BridgeAppRow, BridgeDeviceSessionView, BridgeMasterStatusView,
+    BridgeProfileAdminView, BridgeProfilePublicView, UpsertBridgeProfileInput, UpsertModelInput,
 };
 use crate::deps::{
     control_router_service_for_engine, install_batch_dependencies,
@@ -35,6 +38,15 @@ use crate::rag::{
     MedicalCitation, MEDICAL_DISCLAIMER,
 };
 use crate::state::AppState;
+
+fn extract_device_token(headers: &HeaderMap) -> String {
+    headers
+        .get("x-device-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string()
+}
 
 fn anonymous_rate_key(headers: &HeaderMap) -> String {
     let raw = headers
@@ -216,8 +228,21 @@ pub async fn chat_handler(
         );
     }
 
-    // 0. Resolve active Bridge profile & enforce optional PIN lock
-    let active_profile = if let Some(pid) = body
+    let master_active = state.hall_db.has_any_master_bridge_configured();
+    let master_bugar = get_decrypted_master_token(&state.hall_db, "bugar").is_some();
+    let master_dm = get_decrypted_master_token(&state.hall_db, "dompetmungil").is_some();
+    let device_session = state
+        .hall_db
+        .verify_device_session(&extract_device_token(&headers));
+    let device_session_id = device_session
+        .as_ref()
+        .map(|d| d.id.as_str())
+        .unwrap_or("");
+
+    // 0. Resolve active Bridge profile & enforce optional PIN lock ONLY when Master Bridge is not active
+    let active_profile = if master_active {
+        None
+    } else if let Some(pid) = body
         .profile_id
         .as_deref()
         .map(str::trim)
@@ -266,34 +291,78 @@ pub async fn chat_handler(
         .as_ref()
         .map(|p| p.id.as_str())
         .unwrap_or("");
-    let bugar_label = active_profile
-        .as_ref()
-        .map(|p| {
-            if !p.bugar_account_label.trim().is_empty() {
-                p.bugar_account_label.as_str()
+    let bugar_label_owned = if master_bugar {
+        if let Some(ref dev) = device_session {
+            if !dev.bugar_display_name.trim().is_empty() {
+                dev.bugar_display_name.trim().to_string()
+            } else if !dev.bugar_username.trim().is_empty() {
+                dev.bugar_username.trim().to_string()
             } else {
-                p.display_name.as_str()
+                "Belum login Bugar (belum tersimpan)".to_string()
             }
-        })
-        .unwrap_or("");
-    let dm_label = active_profile
-        .as_ref()
-        .map(|p| {
-            if !p.dm_account_label.trim().is_empty() {
-                p.dm_account_label.as_str()
+        } else {
+            "Belum login Bugar (belum tersimpan)".to_string()
+        }
+    } else {
+        active_profile
+            .as_ref()
+            .map(|p| {
+                if !p.bugar_account_label.trim().is_empty() {
+                    p.bugar_account_label.trim().to_string()
+                } else {
+                    p.display_name.trim().to_string()
+                }
+            })
+            .unwrap_or_default()
+    };
+    let dm_label_owned = if master_dm {
+        if let Some(ref dev) = device_session {
+            if !dev.dm_display_name.trim().is_empty() {
+                dev.dm_display_name.trim().to_string()
+            } else if !dev.dm_username.trim().is_empty() {
+                dev.dm_username.trim().to_string()
             } else {
-                p.display_name.as_str()
+                "Belum login DompetMungil (belum tersimpan)".to_string()
             }
-        })
-        .unwrap_or("");
-    let dm_default_account_id = active_profile
-        .as_ref()
-        .map(|p| p.dm_default_account_id.as_str())
-        .unwrap_or("");
-    let dm_default_account_name = active_profile
-        .as_ref()
-        .map(|p| p.dm_default_account_name.as_str())
-        .unwrap_or("");
+        } else {
+            "Belum login DompetMungil (belum tersimpan)".to_string()
+        }
+    } else {
+        active_profile
+            .as_ref()
+            .map(|p| {
+                if !p.dm_account_label.trim().is_empty() {
+                    p.dm_account_label.trim().to_string()
+                } else {
+                    p.display_name.trim().to_string()
+                }
+            })
+            .unwrap_or_default()
+    };
+    let bugar_label = bugar_label_owned.as_str();
+    let dm_label = dm_label_owned.as_str();
+    let dm_default_account_id = if master_dm {
+        device_session
+            .as_ref()
+            .map(|d| d.dm_default_wallet_id.as_str())
+            .unwrap_or("")
+    } else {
+        active_profile
+            .as_ref()
+            .map(|p| p.dm_default_account_id.as_str())
+            .unwrap_or("")
+    };
+    let dm_default_account_name = if master_dm {
+        device_session
+            .as_ref()
+            .map(|d| d.dm_default_wallet_name.as_str())
+            .unwrap_or("")
+    } else {
+        active_profile
+            .as_ref()
+            .map(|p| p.dm_default_account_name.as_str())
+            .unwrap_or("")
+    };
 
     // 1. Instant App Launcher (0 AI Tokens!)
     let (tiles, tile_health) = {
@@ -334,12 +403,19 @@ pub async fn chat_handler(
         );
     }
 
-    // 1b. Hybrid Seamless Confirmation (only executes if PENDING drafts already exist for active profile!)
+    // 1b. Hybrid Seamless Confirmation (only executes if PENDING drafts already exist for active device/profile!)
     if let Some(target_filter) = detect_chat_save_confirmation(raw_msg) {
-        let pending_rows = state
-            .hall_db
-            .list_pending_drafts_for_profile(active_profile_id, 1800)
-            .unwrap_or_default();
+        let pending_rows = if master_active {
+            state
+                .hall_db
+                .list_pending_drafts_for_device(device_session_id, 1800)
+                .unwrap_or_default()
+        } else {
+            state
+                .hall_db
+                .list_pending_drafts_for_profile(active_profile_id, 1800)
+                .unwrap_or_default()
+        };
         let matching: Vec<_> = pending_rows
             .into_iter()
             .filter(|d| match target_filter {
@@ -351,18 +427,27 @@ pub async fn chat_handler(
             let mut updated_views: Vec<PendingDraftView> = Vec::new();
             let mut ok_msgs: Vec<String> = Vec::new();
             let mut fail_msgs: Vec<String> = Vec::new();
+            let mut needs_login_app: Option<String> = None;
+            let mut pending_login_ids: Vec<String> = Vec::new();
             for row in matching {
-                let (_, res) = confirm_draft_to_app(
+                let (_, res) = confirm_draft_with_master(
                     &state.http_client,
                     &state.hall_db,
                     &row.id,
                     ConfirmDraftRequest::default(),
+                    device_session.as_ref(),
                     active_profile.as_ref(),
                 )
                 .await;
                 if res.ok {
                     ok_msgs.push(format!("{}: {}", row.title, res.message));
                 } else {
+                    if res.needs_app_login == Some(true) {
+                        if needs_login_app.is_none() {
+                            needs_login_app = res.login_app.clone();
+                        }
+                        pending_login_ids.push(row.id.clone());
+                    }
                     fail_msgs.push(format!("{}: {}", row.title, res.message));
                 }
                 if let Ok(Some(fresh)) = state.hall_db.get_draft(&row.id) {
@@ -373,6 +458,15 @@ pub async fn chat_handler(
                 format!(
                     "Berhasil dikirim ke aplikasi tujuan:\n- {}",
                     ok_msgs.join("\n- ")
+                )
+            } else if needs_login_app.is_some() && ok_msgs.is_empty() {
+                let app_label = if needs_login_app.as_deref() == Some("dompetmungil") {
+                    "DompetMungil"
+                } else {
+                    "Bugar"
+                };
+                format!(
+                    "Anda belum login ke akun {app_label}. Catatan belum tersimpan ke database. Silakan login pada dialog yang muncul agar draft langsung tersimpan otomatis."
                 )
             } else if !ok_msgs.is_empty() {
                 format!(
@@ -386,24 +480,27 @@ pub async fn chat_handler(
                     fail_msgs.join("\n- ")
                 )
             };
-            return (
-                StatusCode::OK,
-                Json(json!({
-                    "status_label": "Siap",
-                    "reply": reply_text,
-                    "app_card": Value::Null,
-                    "drafts": updated_views,
-                    "red_flag": Value::Null,
-                    "citations": [],
-                    "disclaimer": Value::Null,
-                    "redactions_count": 0,
-                    "ai_called": false,
-                    "tokens_used": 0,
-                    "quota_exhausted": false,
-                    "confirmed_now": !ok_msgs.is_empty(),
-                    "profile_id": active_profile_id
-                })),
-            );
+            let mut resp_obj = json!({
+                "status_label": "Siap",
+                "reply": reply_text,
+                "app_card": Value::Null,
+                "drafts": updated_views,
+                "red_flag": Value::Null,
+                "citations": [],
+                "disclaimer": Value::Null,
+                "redactions_count": 0,
+                "ai_called": false,
+                "tokens_used": 0,
+                "quota_exhausted": false,
+                "confirmed_now": !ok_msgs.is_empty(),
+                "profile_id": active_profile_id
+            });
+            if let Some(app_name) = needs_login_app {
+                resp_obj["needs_app_login"] = json!(true);
+                resp_obj["login_app"] = json!(app_name);
+                resp_obj["pending_draft_ids"] = json!(pending_login_ids);
+            }
+            return (StatusCode::OK, Json(resp_obj));
         }
     }
 
@@ -411,7 +508,7 @@ pub async fn chat_handler(
     let red_flag = detect_red_flags(raw_msg);
     let health_mode = red_flag.is_some() || is_health_query(raw_msg);
 
-    // 3. Zero-ID PII Masking before ANY outbound call (includes active profile names!)
+    // 3. Zero-ID PII Masking before ANY outbound call (includes active profile or linked device account names!)
     let mut known_names: Vec<&str> = Vec::new();
     if let Some(n) = body.profile_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         known_names.push(n);
@@ -425,6 +522,18 @@ pub async fn chat_handler(
         }
         if !p.dm_account_label.trim().is_empty() {
             known_names.push(p.dm_account_label.trim());
+        }
+    }
+    if let Some(ref dev) = device_session {
+        for s in [
+            dev.bugar_display_name.trim(),
+            dev.bugar_username.trim(),
+            dev.dm_display_name.trim(),
+            dev.dm_username.trim(),
+        ] {
+            if !s.is_empty() {
+                known_names.push(s);
+            }
         }
     }
     let mask_res = if settings.zero_id_enabled {
@@ -453,13 +562,23 @@ pub async fn chat_handler(
     }
 
     // 4b. On-demand Zero-ID read context from connected Bridge v1 apps
-    let bridge_read_ctx = fetch_bridge_read_context(
-        &state.http_client,
-        &state.hall_db,
-        active_profile.as_ref(),
-        raw_msg,
-    )
-    .await;
+    let bridge_read_ctx = if master_active {
+        fetch_bridge_read_context_for_device(
+            &state.http_client,
+            &state.hall_db,
+            device_session.as_ref(),
+            raw_msg,
+        )
+        .await
+    } else {
+        fetch_bridge_read_context(
+            &state.http_client,
+            &state.hall_db,
+            active_profile.as_ref(),
+            raw_msg,
+        )
+        .await
+    };
 
     // 5. Build grounded system prompt (never mention internal router/model names)
     let mut sys_prompt = String::from(
@@ -532,6 +651,7 @@ pub async fn chat_handler(
                 &state.hall_db,
                 &ai_items,
                 active_profile_id,
+                device_session_id,
                 bugar_label,
                 dm_label,
                 dm_default_account_id,
@@ -541,6 +661,7 @@ pub async fn chat_handler(
                 &state.hall_db,
                 raw_msg,
                 active_profile_id,
+                device_session_id,
                 bugar_label,
                 dm_label,
                 dm_default_account_id,
@@ -566,6 +687,7 @@ pub async fn chat_handler(
                 &state.hall_db,
                 raw_msg,
                 active_profile_id,
+                device_session_id,
                 bugar_label,
                 dm_label,
                 dm_default_account_id,
@@ -714,6 +836,40 @@ pub async fn confirm_draft_handler(
         }
     };
 
+    let master_for_app = get_decrypted_master_token(&state.hall_db, &draft.target_app).is_some();
+    if master_for_app {
+        let device_session = state
+            .hall_db
+            .verify_device_session(&extract_device_token(&headers));
+        if !draft.device_session_id.trim().is_empty() {
+            match device_session.as_ref() {
+                Some(dev) if dev.id == draft.device_session_id.trim() => {}
+                Some(_) => {
+                    return (
+                        StatusCode::CONFLICT,
+                        Json(json!({
+                            "ok": false,
+                            "status": "DEVICE_MISMATCH",
+                            "message": "Draft ini dibuat pada sesi perangkat berbeda."
+                        })),
+                    );
+                }
+                None => {}
+            }
+        }
+        let (status_code, resp) = confirm_draft_with_master(
+            &state.http_client,
+            &state.hall_db,
+            &id,
+            req,
+            device_session.as_ref(),
+            None,
+        )
+        .await;
+        let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        return (code, Json(json!(resp)));
+    }
+
     if !draft.profile_id.trim().is_empty() {
         if let Some(req_pid) = req
             .profile_id
@@ -769,8 +925,15 @@ pub async fn confirm_draft_handler(
         }
     }
 
-    let (status_code, resp) =
-        confirm_draft_to_app(&state.http_client, &state.hall_db, &id, req, profile.as_ref()).await;
+    let (status_code, resp) = confirm_draft_with_master(
+        &state.http_client,
+        &state.hall_db,
+        &id,
+        req,
+        None,
+        profile.as_ref(),
+    )
+    .await;
     let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     (code, Json(json!(resp)))
 }
@@ -972,6 +1135,17 @@ pub async fn admin_ai_overview_handler(
         .iter()
         .map(BridgeProfileAdminView::from)
         .collect();
+    let bridge_master: Vec<BridgeMasterStatusView> = state
+        .hall_db
+        .list_bridge_master_configs()
+        .unwrap_or_default()
+        .iter()
+        .map(BridgeMasterStatusView::from)
+        .collect();
+    let bridge_devices: Vec<BridgeDeviceSessionView> = state
+        .hall_db
+        .list_active_device_sessions()
+        .unwrap_or_default();
     let key_opt = state
         .hall_db
         .decrypt_secret(&settings.router_api_key_enc)
@@ -991,6 +1165,8 @@ pub async fn admin_ai_overview_handler(
             "usage_summary": usage,
             "bridge_apps": bridge_apps,
             "bridge_profiles": bridge_profiles,
+            "bridge_master": bridge_master,
+            "bridge_devices": bridge_devices,
             "router_health": {
                 "endpoint": probe.endpoint,
                 "service_active": router_active,
@@ -1873,6 +2049,529 @@ pub async fn admin_9router_control_handler(
         ),
         Err(e) => (
             StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+// ============================================================
+// v2.2.04 Master Bridge Token & Device Session Handlers
+// ============================================================
+
+fn list_bridge_master_views(state: &AppState) -> Vec<BridgeMasterStatusView> {
+    state
+        .hall_db
+        .list_bridge_master_configs()
+        .unwrap_or_default()
+        .iter()
+        .map(BridgeMasterStatusView::from)
+        .collect()
+}
+
+#[derive(Deserialize)]
+pub struct UpsertBridgeMasterBody {
+    pub app_slug: String,
+    #[serde(default)]
+    pub token: Option<String>,
+    #[serde(default)]
+    pub clear_token: Option<bool>,
+}
+
+pub async fn admin_upsert_bridge_master_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<UpsertBridgeMasterBody>,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return unauthorized_json();
+    }
+    let clear = body.clear_token.unwrap_or(false);
+    match state
+        .hall_db
+        .upsert_bridge_master_config(&body.app_slug, body.token.as_deref(), clear)
+    {
+        Ok(row) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "master": BridgeMasterStatusView::from(&row),
+                "bridge_master": list_bridge_master_views(&state)
+            })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+pub async fn admin_test_bridge_master_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(app): Path<String>,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return unauthorized_json();
+    }
+    let slug = app.trim().to_ascii_lowercase();
+    if slug != "bugar" && slug != "dompetmungil" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Aplikasi hanya mendukung 'bugar' atau 'dompetmungil'." })),
+        );
+    }
+    let fallback = if slug == "dompetmungil" {
+        "http://127.0.0.1:1100"
+    } else {
+        "http://127.0.0.1:8080"
+    };
+    let Some(master_tok) = get_decrypted_master_token(&state.hall_db, &slug) else {
+        let msg = format!("Token Master Bridge untuk {slug} belum diisi.");
+        let _ = state.hall_db.update_bridge_master_probe(&slug, false, &msg, 0);
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "ok": false,
+                "probe": {
+                    "ok": false,
+                    "app": slug,
+                    "status_code": 0,
+                    "api_version": "",
+                    "is_master": false,
+                    "scopes": [],
+                    "users_count": 0,
+                    "message": msg
+                },
+                "bridge_master": list_bridge_master_views(&state)
+            })),
+        );
+    };
+    let base = resolve_bridge_url(&state.hall_db, &slug, fallback);
+    let probe = probe_bridge_master_app(&state.http_client, &base, &slug, &master_tok).await;
+    let _ = state.hall_db.update_bridge_master_probe(
+        &slug,
+        probe.ok,
+        if probe.ok { "" } else { &probe.message },
+        probe.users_count,
+    );
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": probe.ok,
+            "probe": probe,
+            "bridge_master": list_bridge_master_views(&state)
+        })),
+    )
+}
+
+pub async fn admin_list_bridge_devices_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return unauthorized_json();
+    }
+    let devices = state
+        .hall_db
+        .list_active_device_sessions()
+        .unwrap_or_default();
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "devices": devices
+        })),
+    )
+}
+
+pub async fn admin_revoke_bridge_device_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return unauthorized_json();
+    }
+    match state.hall_db.revoke_device_session(&id) {
+        Ok(revoked) => {
+            let devices = state
+                .hall_db
+                .list_active_device_sessions()
+                .unwrap_or_default();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "revoked": revoked,
+                    "devices": devices
+                })),
+            )
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+pub async fn bridge_device_status_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let bugar_master = get_decrypted_master_token(&state.hall_db, "bugar").is_some();
+    let dm_master = get_decrypted_master_token(&state.hall_db, "dompetmungil").is_some();
+    let master_active = bugar_master || dm_master;
+    let raw_tok = extract_device_token(&headers);
+    let session = state.hall_db.verify_device_session(&raw_tok);
+    let (session_view, peer_devices, peer_count, dm_accounts, dm_categories) =
+        if let Some(ref dev) = session {
+            let peers = state
+                .hall_db
+                .list_peer_device_sessions(dev)
+                .unwrap_or_default();
+            let count = peers.len();
+            let (accs, cats) = if dm_master && !dev.dm_account_id.trim().is_empty() {
+                fetch_bridge_meta_with_master(&state.http_client, &state.hall_db, &dev.dm_account_id)
+                    .await
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            (
+                Some(BridgeDeviceSessionView::from(dev)),
+                peers,
+                count,
+                accs,
+                cats,
+            )
+        } else {
+            (None, Vec::new(), 0, Vec::new(), Vec::new())
+        };
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "master_active": master_active,
+            "master_configured": {
+                "bugar": bugar_master,
+                "dompetmungil": dm_master
+            },
+            "session": session_view,
+            "peer_devices": peer_devices,
+            "peer_count": peer_count,
+            "dm_accounts": dm_accounts,
+            "dm_categories": dm_categories
+        })),
+    )
+}
+
+pub async fn bridge_device_directory_handler(
+    State(state): State<AppState>,
+    Query(query): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let app = query
+        .get("app")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if app != "bugar" && app != "dompetmungil" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Parameter 'app' harus 'bugar' atau 'dompetmungil'." })),
+        );
+    }
+    match fetch_bridge_directory_users(&state.http_client, &state.hall_db, &app).await {
+        Ok(users) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "app": app,
+                "users": users
+            })),
+        ),
+        Err((code, msg)) => {
+            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
+            (status, Json(json!({ "ok": false, "error": msg })))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct BridgeDeviceLinkBody {
+    pub app: String,
+    pub username: String,
+    pub password: String,
+    #[serde(default)]
+    pub device_label: Option<String>,
+}
+
+pub async fn bridge_device_link_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BridgeDeviceLinkBody>,
+) -> impl IntoResponse {
+    let app = body.app.trim().to_ascii_lowercase();
+    if app != "bugar" && app != "dompetmungil" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Aplikasi hanya mendukung 'bugar' atau 'dompetmungil'." })),
+        );
+    }
+    let username = body.username.trim();
+    if username.is_empty() || body.password.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Username dan password wajib diisi." })),
+        );
+    }
+    let verified = match verify_bridge_user_credentials(
+        &state.http_client,
+        &state.hall_db,
+        &app,
+        username,
+        &body.password,
+    )
+    .await
+    {
+        Ok(u) => u,
+        Err((code, msg)) => {
+            let status = StatusCode::from_u16(code).unwrap_or(StatusCode::UNAUTHORIZED);
+            return (status, Json(json!({ "ok": false, "error": msg })));
+        }
+    };
+
+    let existing_session = state
+        .hall_db
+        .verify_device_session(&extract_device_token(&headers));
+    let device_label = body
+        .device_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Perangkat Browser");
+
+    let (dm_accounts, dm_categories, default_wallet_id, default_wallet_name) =
+        if app == "dompetmungil" {
+            let (accs, cats) =
+                fetch_bridge_meta_with_master(&state.http_client, &state.hall_db, &verified.id)
+                    .await;
+            let (wid, wname) = if let Some(ref cur) = existing_session {
+                if cur.dm_account_id == verified.id && !cur.dm_default_wallet_id.trim().is_empty() {
+                    (
+                        cur.dm_default_wallet_id.clone(),
+                        cur.dm_default_wallet_name.clone(),
+                    )
+                } else if let Some(first) = accs.first() {
+                    (first.id.clone(), first.name.clone())
+                } else {
+                    (String::new(), String::new())
+                }
+            } else if let Some(first) = accs.first() {
+                (first.id.clone(), first.name.clone())
+            } else {
+                (String::new(), String::new())
+            };
+            (accs, cats, wid, wname)
+        } else if let Some(ref cur) = existing_session {
+            let (accs, cats) = if !cur.dm_account_id.trim().is_empty() {
+                fetch_bridge_meta_with_master(&state.http_client, &state.hall_db, &cur.dm_account_id)
+                    .await
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            (accs, cats, String::new(), String::new())
+        } else {
+            (Vec::new(), Vec::new(), String::new(), String::new())
+        };
+
+    match state.hall_db.create_or_update_device_session(
+        existing_session.as_ref().map(|s| s.id.as_str()),
+        device_label,
+        &app,
+        &verified.id,
+        &verified.username,
+        &verified.display_name,
+        &verified.role,
+        &default_wallet_id,
+        &default_wallet_name,
+    ) {
+        Ok((new_raw_tok, session_row)) => {
+            let peers = state
+                .hall_db
+                .list_peer_device_sessions(&session_row)
+                .unwrap_or_default();
+            let peer_count = peers.len();
+            let mut resp = json!({
+                "ok": true,
+                "session": BridgeDeviceSessionView::from(&session_row),
+                "peer_devices": peers,
+                "peer_count": peer_count,
+                "dm_accounts": dm_accounts,
+                "dm_categories": dm_categories
+            });
+            if let Some(tok) = new_raw_tok {
+                resp["device_token"] = json!(tok);
+            }
+            (StatusCode::OK, Json(resp))
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct BridgeDeviceWalletBody {
+    pub wallet_id: String,
+    #[serde(default)]
+    pub wallet_name: Option<String>,
+}
+
+pub async fn bridge_device_wallet_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BridgeDeviceWalletBody>,
+) -> impl IntoResponse {
+    let Some(session) = state
+        .hall_db
+        .verify_device_session(&extract_device_token(&headers))
+    else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Sesi perangkat tidak valid atau sudah dicabut." })),
+        );
+    };
+    let wname = body.wallet_name.as_deref().unwrap_or("").trim();
+    match state
+        .hall_db
+        .update_device_wallet(&session.id, body.wallet_id.trim(), wname)
+    {
+        Ok(Some(updated)) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "session": BridgeDeviceSessionView::from(&updated)
+            })),
+        ),
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Sesi perangkat tidak ditemukan." })),
+        ),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct BridgeDeviceUnlinkBody {
+    #[serde(default)]
+    pub app: String,
+}
+
+pub async fn bridge_device_unlink_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<BridgeDeviceUnlinkBody>,
+) -> impl IntoResponse {
+    let Some(session) = state
+        .hall_db
+        .verify_device_session(&extract_device_token(&headers))
+    else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Sesi perangkat tidak valid atau sudah dicabut." })),
+        );
+    };
+    let app = body.app.trim().to_ascii_lowercase();
+    match state.hall_db.unlink_device_app(&session.id, &app) {
+        Ok(updated_opt) => {
+            let revoked = app == "all" || app.is_empty();
+            let view = updated_opt
+                .as_ref()
+                .filter(|r| r.revoked_at == 0)
+                .map(BridgeDeviceSessionView::from);
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "revoked": revoked,
+                    "session": view
+                })),
+            )
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        ),
+    }
+}
+
+pub async fn bridge_device_revoke_peer_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let Some(caller) = state
+        .hall_db
+        .verify_device_session(&extract_device_token(&headers))
+    else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Sesi perangkat tidak valid atau sudah dicabut." })),
+        );
+    };
+    let target = match state.hall_db.get_device_session_by_id(&id) {
+        Ok(Some(t)) if t.revoked_at == 0 => t,
+        Ok(_) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": "Sesi perangkat tidak ditemukan." })),
+            );
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e })),
+            );
+        }
+    };
+    let same_self = target.id == caller.id;
+    let same_bugar = !caller.bugar_account_id.is_empty()
+        && target.bugar_account_id == caller.bugar_account_id;
+    let same_dm =
+        !caller.dm_account_id.is_empty() && target.dm_account_id == caller.dm_account_id;
+    if !same_self && !same_bugar && !same_dm {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "Perangkat tersebut bukan milik akun Anda." })),
+        );
+    }
+    match state.hall_db.revoke_device_session(&target.id) {
+        Ok(revoked) => {
+            let peers = if same_self {
+                Vec::new()
+            } else {
+                state
+                    .hall_db
+                    .list_peer_device_sessions(&caller)
+                    .unwrap_or_default()
+            };
+            let peer_count = peers.len();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": true,
+                    "revoked": revoked,
+                    "self_revoked": same_self,
+                    "peer_devices": peers,
+                    "peer_count": peer_count
+                })),
+            )
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "ok": false, "error": e })),
         ),
     }

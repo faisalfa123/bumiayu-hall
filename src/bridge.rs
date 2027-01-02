@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use crate::config::TileItem;
 use crate::db::{
-    now_unix_i64, today_date_str, BridgeAppRow, BridgeProfileRow, HallDb, PendingDraftRow,
+    now_unix_i64, today_date_str, BridgeAppRow, BridgeDeviceSessionRow, BridgeProfileRow, HallDb,
+    PendingDraftRow,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -482,6 +483,478 @@ pub async fn fetch_bridge_read_context(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BridgeDirectoryUser {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub is_app_admin: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BridgeMasterProbeResult {
+    pub ok: bool,
+    pub app: String,
+    pub status_code: u16,
+    pub api_version: String,
+    pub is_master: bool,
+    pub scopes: Vec<String>,
+    pub users_count: i64,
+    pub message: String,
+}
+
+pub fn get_decrypted_master_token(db: &HallDb, app_slug: &str) -> Option<String> {
+    let row = db.get_bridge_master_config(app_slug).ok()??;
+    if row.token_enc.trim().is_empty() {
+        return None;
+    }
+    let dec = db.decrypt_secret(&row.token_enc).ok()?;
+    let trimmed = dec.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+pub async fn probe_bridge_master_app(
+    client: &Client,
+    base_url: &str,
+    app_slug: &str,
+    raw_token: &str,
+) -> BridgeMasterProbeResult {
+    let base = base_url.trim().trim_end_matches('/');
+    let tok = raw_token.trim();
+    if tok.is_empty() {
+        return BridgeMasterProbeResult {
+            ok: false,
+            app: app_slug.to_string(),
+            status_code: 0,
+            api_version: String::new(),
+            is_master: false,
+            scopes: Vec::new(),
+            users_count: 0,
+            message: "Token Master Bridge belum diisi.".to_string(),
+        };
+    }
+    if tok.contains('\u{2022}') {
+        return BridgeMasterProbeResult {
+            ok: false,
+            app: app_slug.to_string(),
+            status_code: 400,
+            api_version: String::new(),
+            is_master: false,
+            scopes: Vec::new(),
+            users_count: 0,
+            message: "Token Master mengandung karakter sensor (•). Tempel token asli bhb_...".to_string(),
+        };
+    }
+
+    let resp = match client
+        .get(format!("{base}/api/bridge/v1/health"))
+        .header("X-Bridge-Token", tok)
+        .timeout(Duration::from_secs(4))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => {
+            return BridgeMasterProbeResult {
+                ok: false,
+                app: app_slug.to_string(),
+                status_code: 0,
+                api_version: String::new(),
+                is_master: false,
+                scopes: Vec::new(),
+                users_count: 0,
+                message: format!("Layanan {app_slug} di {base} belum terjangkau."),
+            };
+        }
+    };
+
+    let code = resp.status().as_u16();
+    let body_text = resp.text().await.unwrap_or_default();
+    if !(200..300).contains(&code) {
+        let msg = summarize_json_error(&body_text, "Token Master ditolak atau endpoint tidak tersedia.");
+        return BridgeMasterProbeResult {
+            ok: false,
+            app: app_slug.to_string(),
+            status_code: code,
+            api_version: String::new(),
+            is_master: false,
+            scopes: Vec::new(),
+            users_count: 0,
+            message: format!("HTTP {code}: {msg}"),
+        };
+    }
+
+    let parsed: Value = serde_json::from_str(&body_text).unwrap_or_default();
+    let api_version = parsed
+        .get("api_version")
+        .and_then(|v| v.as_str())
+        .unwrap_or("1")
+        .to_string();
+    let scopes: Vec<String> = parsed
+        .get("scopes")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let is_master = parsed
+        .get("is_master")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || scopes.iter().any(|s| s == "admin");
+    let users_count = parsed
+        .get("users_count")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(0);
+
+    if !is_master {
+        return BridgeMasterProbeResult {
+            ok: false,
+            app: app_slug.to_string(),
+            status_code: code,
+            api_version,
+            is_master: false,
+            scopes,
+            users_count,
+            message: "Token ini bukan Master Bridge (tidak memiliki scope 'admin'). Buat token Master lewat CLI terminal.".to_string(),
+        };
+    }
+
+    BridgeMasterProbeResult {
+        ok: true,
+        app: app_slug.to_string(),
+        status_code: code,
+        api_version: api_version.clone(),
+        is_master: true,
+        scopes,
+        users_count,
+        message: format!("Master Bridge {app_slug} v{api_version} terhubung ({users_count} akun terdaftar)."),
+    }
+}
+
+pub async fn fetch_bridge_directory_users(
+    client: &Client,
+    db: &HallDb,
+    app_slug: &str,
+) -> Result<Vec<BridgeDirectoryUser>, (u16, String)> {
+    let fallback = if app_slug == "dompetmungil" {
+        "http://127.0.0.1:1100"
+    } else {
+        "http://127.0.0.1:8080"
+    };
+    let Some(master_tok) = get_decrypted_master_token(db, app_slug) else {
+        return Err((400, format!("Token Master Bridge untuk {app_slug} belum diatur oleh Admin.")));
+    };
+    let base = resolve_bridge_url(db, app_slug, fallback);
+    let resp = client
+        .get(format!("{base}/api/bridge/v1/users"))
+        .header("X-Bridge-Token", &master_tok)
+        .timeout(Duration::from_secs(4))
+        .send()
+        .await
+        .map_err(|_| (502, format!("Layanan {app_slug} di {base} belum terjangkau.")))?;
+    let code = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    if !(200..300).contains(&code) {
+        return Err((
+            code,
+            summarize_json_error(&text, "Gagal mengambil daftar akun dari aplikasi."),
+        ));
+    }
+    let val: Value = serde_json::from_str(&text).unwrap_or_default();
+    let arr = val.get("users").and_then(|v| v.as_array());
+    let users = arr
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let id = item
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let username = item
+                        .get("username")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if id.is_empty() && username.is_empty() {
+                        return None;
+                    }
+                    let display_name = item
+                        .get("display_name")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&username)
+                        .to_string();
+                    let role = item
+                        .get("role")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let is_app_admin = item
+                        .get("is_app_admin")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    Some(BridgeDirectoryUser {
+                        id,
+                        username,
+                        display_name,
+                        role,
+                        is_app_admin,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(users)
+}
+
+pub async fn verify_bridge_user_credentials(
+    client: &Client,
+    db: &HallDb,
+    app_slug: &str,
+    username: &str,
+    password: &str,
+) -> Result<BridgeDirectoryUser, (u16, String)> {
+    let fallback = if app_slug == "dompetmungil" {
+        "http://127.0.0.1:1100"
+    } else {
+        "http://127.0.0.1:8080"
+    };
+    let Some(master_tok) = get_decrypted_master_token(db, app_slug) else {
+        return Err((400, format!("Token Master Bridge untuk {app_slug} belum diatur oleh Admin.")));
+    };
+    let base = resolve_bridge_url(db, app_slug, fallback);
+    let resp = client
+        .post(format!("{base}/api/bridge/v1/users/verify"))
+        .header("X-Bridge-Token", &master_tok)
+        .timeout(Duration::from_secs(6))
+        .json(&json!({
+            "username": username.trim(),
+            "password": password
+        }))
+        .send()
+        .await
+        .map_err(|_| (502, format!("Layanan {app_slug} di {base} belum terjangkau.")))?;
+    let code = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    if !(200..300).contains(&code) {
+        return Err((
+            code,
+            summarize_json_error(&text, "Username atau password tidak sesuai."),
+        ));
+    }
+    let val: Value = serde_json::from_str(&text).unwrap_or_default();
+    let u = val.get("user").unwrap_or(&val);
+    let id = u
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let uname = u
+        .get("username")
+        .and_then(|v| v.as_str())
+        .unwrap_or(username.trim())
+        .trim()
+        .to_string();
+    let display_name = u
+        .get("display_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&uname)
+        .to_string();
+    let role = u
+        .get("role")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let is_app_admin = u
+        .get("is_app_admin")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if id.is_empty() {
+        return Err((502, "Respons verifikasi akun tidak memuat ID akun.".to_string()));
+    }
+    Ok(BridgeDirectoryUser {
+        id,
+        username: uname,
+        display_name,
+        role,
+        is_app_admin,
+    })
+}
+
+pub async fn fetch_bridge_meta_with_master(
+    client: &Client,
+    db: &HallDb,
+    dm_account_id: &str,
+) -> (Vec<BridgeAccountOption>, Vec<BridgeCategoryOption>) {
+    if dm_account_id.trim().is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let Some(master_tok) = get_decrypted_master_token(db, "dompetmungil") else {
+        return (Vec::new(), Vec::new());
+    };
+    let base = resolve_bridge_url(db, "dompetmungil", "http://127.0.0.1:1100");
+    let mut accounts = Vec::new();
+    let mut categories = Vec::new();
+    if let Ok(r) = client
+        .get(format!("{base}/api/bridge/v1/accounts"))
+        .header("X-Bridge-Token", &master_tok)
+        .header("X-Bridge-Account-Id", dm_account_id.trim())
+        .timeout(Duration::from_secs(4))
+        .send()
+        .await
+    {
+        if r.status().is_success() {
+            if let Ok(v) = r.json::<Value>().await {
+                accounts = parse_accounts_json(&v);
+            }
+        }
+    }
+    if let Ok(r) = client
+        .get(format!("{base}/api/bridge/v1/categories"))
+        .header("X-Bridge-Token", &master_tok)
+        .header("X-Bridge-Account-Id", dm_account_id.trim())
+        .timeout(Duration::from_secs(4))
+        .send()
+        .await
+    {
+        if r.status().is_success() {
+            if let Ok(v) = r.json::<Value>().await {
+                categories = parse_categories_json(&v);
+            }
+        }
+    }
+    (accounts, categories)
+}
+
+pub async fn fetch_bridge_read_context_for_device(
+    client: &Client,
+    db: &HallDb,
+    device: Option<&BridgeDeviceSessionRow>,
+    raw_msg: &str,
+) -> Option<String> {
+    let dev = device?;
+    let lower = raw_msg.to_ascii_lowercase();
+    let ask_bugar = [
+        "bugar", "kalori", "makan", "sarapan", "makan siang", "makan malam", "camilan",
+        "protein", "karbo", "lemak", "olahraga", "lari", "gym", "workout", "air", "minum",
+        "tidur", "berat", "progres", "hari ini", "rekap", "ringkasan",
+    ]
+    .iter()
+    .any(|k| lower.contains(k));
+    let ask_dm = [
+        "dompet", "saldo", "uang", "pengeluaran", "pemasukan", "budget", "anggaran",
+        "beli", "bayar", "belanja", "jajan", "gaji", "transfer", "rekening", "kategori",
+        "bulan ini", "transaksi", "keuangan", "rekap", "ringkasan",
+    ]
+    .iter()
+    .any(|k| lower.contains(k));
+
+    let mut sections: Vec<String> = Vec::new();
+    if ask_bugar && !dev.bugar_account_id.trim().is_empty() {
+        if let Some(tok) = get_decrypted_master_token(db, "bugar") {
+            let base = resolve_bridge_url(db, "bugar", "http://127.0.0.1:8080");
+            let date = today_date_str();
+            if let Ok(r) = client
+                .get(format!("{base}/api/bridge/v1/summary?date={date}"))
+                .header("X-Bridge-Token", &tok)
+                .header("X-Bridge-Account-Id", dev.bugar_account_id.trim())
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await
+            {
+                if r.status().is_success() {
+                    if let Ok(v) = r.json::<Value>().await {
+                        let kcal = v.pointer("/nutrition/total_calories").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let prot = v.pointer("/nutrition/total_protein_g").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let food_cnt = v.pointer("/nutrition/count").and_then(|x| x.as_u64()).unwrap_or(0);
+                        let target_kcal = v.pointer("/profile/target_calories").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let water_ml = v.pointer("/daily_habit/water_ml").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let cardio_cnt = v.get("cardio_logs").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0);
+                        let wo_cnt = v.get("workout_logs").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0);
+                        sections.push(format!(
+                            "Ringkasan Bugar ({date}, Zero-ID): makanan={food_cnt} menu, kalori={kcal:.0}/{target_kcal:.0} kkal, protein={prot:.0} g, air={water_ml:.0} ml, kardio={cardio_cnt}, latihan_beban={wo_cnt}."
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    if ask_dm && !dev.dm_account_id.trim().is_empty() {
+        if let Some(tok) = get_decrypted_master_token(db, "dompetmungil") {
+            let base = resolve_bridge_url(db, "dompetmungil", "http://127.0.0.1:1100");
+            let month = &today_date_str()[..7];
+            if let Ok(r) = client
+                .get(format!("{base}/api/bridge/v1/summary?month={month}"))
+                .header("X-Bridge-Token", &tok)
+                .header("X-Bridge-Account-Id", dev.dm_account_id.trim())
+                .timeout(Duration::from_secs(3))
+                .send()
+                .await
+            {
+                if r.status().is_success() {
+                    if let Ok(v) = r.json::<Value>().await {
+                        let bal = v.pointer("/overview/total_balance").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let m_inc = v.pointer("/overview/month_income").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let m_exp = v.pointer("/overview/month_expense").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        sections.push(format!(
+                            "Ringkasan DompetMungil ({month}, Zero-ID): total_saldo={}, pemasukan_bulan={}, pengeluaran_bulan={}.",
+                            format_rupiah(bal),
+                            format_rupiah(m_inc),
+                            format_rupiah(m_exp),
+                        ));
+                    }
+                }
+            }
+            let (accs, cats) = fetch_bridge_meta_with_master(client, db, &dev.dm_account_id).await;
+            if !accs.is_empty() {
+                let acc_list = accs
+                    .iter()
+                    .take(10)
+                    .map(|a| format!("{} (id:{})", a.name, a.id))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                sections.push(format!("Daftar dompet/rekening DompetMungil: {acc_list}."));
+            }
+            if !cats.is_empty() {
+                let cat_list = cats
+                    .iter()
+                    .take(16)
+                    .map(|c| format!("{} [{}] (id:{})", c.name, c.category_type, c.id))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                sections.push(format!("Daftar kategori DompetMungil: {cat_list}."));
+            }
+        }
+    }
+
+    if sections.is_empty() {
+        None
+    } else {
+        Some(sections.join("\n"))
+    }
+}
+
 pub fn match_instant_app_launch(
     message: &str,
     tiles: &[TileItem],
@@ -854,6 +1327,7 @@ pub fn store_ai_extracted_drafts(
     db: &HallDb,
     items: &[Value],
     profile_id: &str,
+    device_session_id: &str,
     bugar_label: &str,
     dm_label: &str,
     dm_default_account_id: &str,
@@ -951,6 +1425,7 @@ pub fn store_ai_extracted_drafts(
                         status: "PENDING".to_string(),
                         error_message: String::new(),
                         profile_id: profile_id.to_string(),
+                device_session_id: device_session_id.to_string(),
                         account_label: bugar_label.to_string(),
                         created_at: now,
                         updated_at: now,
@@ -995,6 +1470,7 @@ pub fn store_ai_extracted_drafts(
                         status: "PENDING".to_string(),
                         error_message: String::new(),
                         profile_id: profile_id.to_string(),
+                device_session_id: device_session_id.to_string(),
                         account_label: bugar_label.to_string(),
                         created_at: now,
                         updated_at: now,
@@ -1030,6 +1506,7 @@ pub fn store_ai_extracted_drafts(
                         status: "PENDING".to_string(),
                         error_message: String::new(),
                         profile_id: profile_id.to_string(),
+                device_session_id: device_session_id.to_string(),
                         account_label: bugar_label.to_string(),
                         created_at: now,
                         updated_at: now,
@@ -1058,6 +1535,7 @@ pub fn store_ai_extracted_drafts(
                         status: "PENDING".to_string(),
                         error_message: String::new(),
                         profile_id: profile_id.to_string(),
+                device_session_id: device_session_id.to_string(),
                         account_label: bugar_label.to_string(),
                         created_at: now,
                         updated_at: now,
@@ -1097,6 +1575,7 @@ pub fn store_ai_extracted_drafts(
                         status: "PENDING".to_string(),
                         error_message: String::new(),
                         profile_id: profile_id.to_string(),
+                device_session_id: device_session_id.to_string(),
                         account_label: bugar_label.to_string(),
                         created_at: now,
                         updated_at: now,
@@ -1170,6 +1649,7 @@ pub fn store_ai_extracted_drafts(
                 status: "PENDING".to_string(),
                 error_message: String::new(),
                 profile_id: profile_id.to_string(),
+                device_session_id: device_session_id.to_string(),
                 account_label: acc_label,
                 created_at: now,
                 updated_at: now,
@@ -1185,13 +1665,15 @@ pub fn store_ai_extracted_drafts(
 
 #[allow(dead_code)]
 pub fn parse_and_store_local_drafts(db: &HallDb, message: &str) -> Vec<PendingDraftView> {
-    parse_and_store_local_drafts_for_profile(db, message, "", "", "", "", "")
+    parse_and_store_local_drafts_for_profile(db, message, "", "", "", "", "", "")
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn parse_and_store_local_drafts_for_profile(
     db: &HallDb,
     message: &str,
     profile_id: &str,
+    device_session_id: &str,
     bugar_label: &str,
     dm_label: &str,
     dm_default_account_id: &str,
@@ -1283,6 +1765,7 @@ pub fn parse_and_store_local_drafts_for_profile(
             status: "PENDING".to_string(),
             error_message: String::new(),
             profile_id: profile_id.to_string(),
+                device_session_id: device_session_id.to_string(),
             account_label: bugar_label.to_string(),
             created_at: now,
             updated_at: now,
@@ -1317,6 +1800,7 @@ pub fn parse_and_store_local_drafts_for_profile(
             status: "PENDING".to_string(),
             error_message: String::new(),
             profile_id: profile_id.to_string(),
+                device_session_id: device_session_id.to_string(),
             account_label: bugar_label.to_string(),
             created_at: now,
             updated_at: now,
@@ -1341,6 +1825,7 @@ pub fn parse_and_store_local_drafts_for_profile(
                 status: "PENDING".to_string(),
                 error_message: String::new(),
                 profile_id: profile_id.to_string(),
+                device_session_id: device_session_id.to_string(),
                 account_label: bugar_label.to_string(),
                 created_at: now,
                 updated_at: now,
@@ -1379,6 +1864,7 @@ pub fn parse_and_store_local_drafts_for_profile(
             status: "PENDING".to_string(),
             error_message: String::new(),
             profile_id: profile_id.to_string(),
+                device_session_id: device_session_id.to_string(),
             account_label: bugar_label.to_string(),
             created_at: now,
             updated_at: now,
@@ -1419,6 +1905,7 @@ pub fn parse_and_store_local_drafts_for_profile(
                 status: "PENDING".to_string(),
                 error_message: String::new(),
                 profile_id: profile_id.to_string(),
+                device_session_id: device_session_id.to_string(),
                 account_label: bugar_label.to_string(),
                 created_at: now,
                 updated_at: now,
@@ -1507,6 +1994,7 @@ pub fn parse_and_store_local_drafts_for_profile(
                 status: "PENDING".to_string(),
                 error_message: String::new(),
                 profile_id: profile_id.to_string(),
+                device_session_id: device_session_id.to_string(),
                 account_label: acc_label,
                 created_at: now,
                 updated_at: now,
@@ -1565,6 +2053,10 @@ pub struct ConfirmDraftResponse {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub needs_auth: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs_app_login: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_app: Option<String>,
 }
 
 pub(crate) fn resolve_bridge_url(db: &HallDb, slug: &str, fallback: &str) -> String {
@@ -1594,6 +2086,8 @@ pub async fn confirm_draft_to_app(
                     status: "NOT_FOUND".to_string(),
                     message: "Draft verifikasi tidak ditemukan.".to_string(),
                     needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
                 },
             );
         }
@@ -1605,6 +2099,8 @@ pub async fn confirm_draft_to_app(
                     status: "ERROR".to_string(),
                     message: e,
                     needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
                 },
             );
         }
@@ -1618,6 +2114,8 @@ pub async fn confirm_draft_to_app(
                 status: draft.status,
                 message: "Draft ini sudah diproses sebelumnya.".to_string(),
                 needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
             },
         );
     }
@@ -1655,6 +2153,8 @@ pub async fn confirm_draft_to_app(
                 status: "PENDING".to_string(),
                 message: "Target aplikasi Bridge tidak didukung.".to_string(),
                 needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
             },
         ),
     }
@@ -1788,6 +2288,8 @@ async fn confirm_bugar(
                             status: "CONFIRMED".to_string(),
                             message: msg,
                             needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
                         },
                     );
                 }
@@ -1804,6 +2306,8 @@ async fn confirm_bugar(
                             status: "PENDING".to_string(),
                             message: msg,
                             needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
                         },
                     );
                 }
@@ -1817,6 +2321,8 @@ async fn confirm_bugar(
                             status: "PENDING".to_string(),
                             message: msg,
                             needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
                         },
                     );
                 }
@@ -1850,6 +2356,8 @@ async fn confirm_bugar(
                     status: "PENDING".to_string(),
                     message: msg,
                     needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
                 },
             );
         }
@@ -1866,6 +2374,8 @@ async fn confirm_bugar(
                     status: "PENDING".to_string(),
                     message: "Bugar memerlukan PIN akses (atau atur Token Bridge bhb_... di Pengaturan Admin > Bridge & AI agar tanpa PIN).".to_string(),
                     needs_auth: Some("bugar_pin".to_string()),
+                    needs_app_login: None,
+                    login_app: None,
                 },
             );
         }
@@ -1890,6 +2400,8 @@ async fn confirm_bugar(
                         status: "PENDING".to_string(),
                         message: "PIN Bugar tidak valid. Silakan coba lagi.".to_string(),
                         needs_auth: Some("bugar_pin".to_string()),
+                    needs_app_login: None,
+                    login_app: None,
                     },
                 );
             }
@@ -2008,6 +2520,8 @@ async fn confirm_bugar(
                     status: "CONFIRMED".to_string(),
                     message: "Berhasil disimpan ke Bugar.".to_string(),
                     needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
                 },
             )
         }
@@ -2026,6 +2540,8 @@ async fn confirm_bugar(
                     } else {
                         None
                     },
+                    needs_app_login: None,
+                    login_app: None,
                 },
             )
         }
@@ -2039,6 +2555,8 @@ async fn confirm_bugar(
                     status: "PENDING".to_string(),
                     message: msg,
                     needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
                 },
             )
         }
@@ -2136,6 +2654,8 @@ async fn confirm_dompetmungil(
                             status: "CONFIRMED".to_string(),
                             message: msg,
                             needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
                         },
                     );
                 }
@@ -2152,6 +2672,8 @@ async fn confirm_dompetmungil(
                             status: "PENDING".to_string(),
                             message: msg,
                             needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
                         },
                     );
                 }
@@ -2165,6 +2687,8 @@ async fn confirm_dompetmungil(
                             status: "PENDING".to_string(),
                             message: msg,
                             needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
                         },
                     );
                 }
@@ -2184,6 +2708,8 @@ async fn confirm_dompetmungil(
                 message: "Masukkan username dan password DompetMungil (atau atur Token Bridge bhb_... di Pengaturan Admin > Bridge & AI agar tanpa login ulang)."
                     .to_string(),
                 needs_auth: Some("dompetmungil_login".to_string()),
+                    needs_app_login: None,
+                    login_app: None,
             },
         );
     }
@@ -2204,6 +2730,8 @@ async fn confirm_dompetmungil(
                     status: "PENDING".to_string(),
                     message: "Username atau password DompetMungil salah.".to_string(),
                     needs_auth: Some("dompetmungil_login".to_string()),
+                    needs_app_login: None,
+                    login_app: None,
                 },
             );
         }
@@ -2219,6 +2747,8 @@ async fn confirm_dompetmungil(
                     status: "PENDING".to_string(),
                     message: msg,
                     needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
                 },
             );
         }
@@ -2235,6 +2765,8 @@ async fn confirm_dompetmungil(
                     status: "PENDING".to_string(),
                     message: "Gagal memperoleh sesi sementara dari DompetMungil.".to_string(),
                     needs_auth: Some("dompetmungil_login".to_string()),
+                    needs_app_login: None,
+                    login_app: None,
                 },
             );
         }
@@ -2320,6 +2852,8 @@ async fn confirm_dompetmungil(
                     status: "CONFIRMED".to_string(),
                     message: "Transaksi berhasil disimpan ke DompetMungil.".to_string(),
                     needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
                 },
             )
         }
@@ -2334,6 +2868,8 @@ async fn confirm_dompetmungil(
                     status: "PENDING".to_string(),
                     message: msg,
                     needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
                 },
             )
         }
@@ -2347,6 +2883,8 @@ async fn confirm_dompetmungil(
                     status: "PENDING".to_string(),
                     message: msg,
                     needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
                 },
             )
         }
@@ -2362,6 +2900,447 @@ fn extract_first_id(val: &Value, key: &str) -> Option<String> {
         .and_then(|item| item.get("id"))
         .and_then(|id| id.as_str())
         .map(|s| s.to_string())
+}
+
+fn build_bugar_bridge_log_body(draft: &PendingDraftRow, payload: &Value, date: &str) -> Value {
+    let mut body = json!({
+        "client_entry_id": draft.id,
+        "date": date,
+        "food_logs": [],
+        "workout_logs": [],
+        "cardio_logs": [],
+        "body_metric_logs": [],
+        "daily_habit_logs": []
+    });
+
+    match draft.draft_type.as_str() {
+        "food" => {
+            let meal_type = normalize_meal_type(
+                payload
+                    .get("meal_type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("snack"),
+            );
+            body["food_logs"] = json!([{
+                "food_name": payload.get("food_name").and_then(|v| v.as_str()).unwrap_or("Makanan"),
+                "meal_type": meal_type,
+                "serving_count": payload.get("serving_count").and_then(|v| v.as_f64()).unwrap_or(1.0).max(0.1),
+                "serving_unit": payload.get("serving_unit").and_then(|v| v.as_str()).unwrap_or("porsi"),
+                "calories": payload.get("calories").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0),
+                "protein_g": payload.get("protein_g").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0),
+                "carbs_g": payload.get("carbs_g").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0),
+                "fat_g": payload.get("fat_g").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0),
+                "date": date
+            }]);
+        }
+        "workout" => {
+            body["workout_logs"] = json!([{
+                "routine_name": payload.get("routine_name").and_then(|v| v.as_str()).unwrap_or("Latihan Beban"),
+                "duration_minutes": payload.get("duration_minutes").and_then(|v| v.as_u64()).unwrap_or(30).max(1),
+                "total_volume_kg": payload.get("total_volume_kg").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0),
+                "notes": payload.get("notes").and_then(|v| v.as_str()).unwrap_or(""),
+                "exercises": [],
+                "date": date
+            }]);
+        }
+        "cardio" => {
+            body["cardio_logs"] = json!([{
+                "activity": payload.get("activity_type").or_else(|| payload.get("activity")).and_then(|v| v.as_str()).unwrap_or("running"),
+                "distance_km": payload.get("distance_km").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0),
+                "duration_minutes": payload.get("duration_minutes").and_then(|v| v.as_f64()).unwrap_or(20.0).max(1.0),
+                "calories_burned": payload.get("calories_burned").and_then(|v| v.as_f64()),
+                "date": date
+            }]);
+        }
+        "body_metric" => {
+            body["body_metric_logs"] = json!([{
+                "weight_kg": payload.get("weight_kg").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                "date": date
+            }]);
+        }
+        "habit" => {
+            let sleep_minutes = payload
+                .get("sleep_minutes")
+                .and_then(|v| v.as_u64())
+                .filter(|&n| n > 0)
+                .or_else(|| {
+                    payload
+                        .get("sleep_hours")
+                        .and_then(|v| v.as_f64())
+                        .filter(|&h| h > 0.0)
+                        .map(|h| (h * 60.0).round() as u64)
+                });
+            body["daily_habit_logs"] = json!([{
+                "water_ml": payload.get("water_ml").and_then(|v| v.as_f64()).filter(|&v| v > 0.0),
+                "sleep_minutes": sleep_minutes,
+                "sleep_quality": payload.get("sleep_quality").and_then(|v| v.as_u64()),
+                "steps": payload.get("steps").and_then(|v| v.as_u64()).filter(|&n| n > 0),
+                "date": date
+            }]);
+        }
+        _ => {}
+    }
+
+    body
+}
+
+fn build_dm_bridge_tx_body(
+    draft: &PendingDraftRow,
+    payload: &Value,
+    account_id: &str,
+    category_id: &str,
+) -> Value {
+    let to_account_id = payload
+        .get("to_account_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    json!({
+        "client_tx_id": draft.id,
+        "account_id": account_id,
+        "to_account_id": to_account_id,
+        "category_id": category_id,
+        "type": payload.get("type").and_then(|v| v.as_str()).unwrap_or("expense"),
+        "amount": payload.get("amount").and_then(|v| v.as_f64()).unwrap_or(0.0),
+        "date": payload.get("date").and_then(|v| v.as_str()).unwrap_or(&today_date_str()),
+        "note": payload.get("note").and_then(|v| v.as_str()).unwrap_or("")
+    })
+}
+
+pub async fn confirm_draft_with_master(
+    client: &Client,
+    db: &HallDb,
+    draft_id: &str,
+    req: ConfirmDraftRequest,
+    device_session: Option<&BridgeDeviceSessionRow>,
+    legacy_profile: Option<&BridgeProfileRow>,
+) -> (u16, ConfirmDraftResponse) {
+    let draft = match db.get_draft(draft_id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
+            return (
+                404,
+                ConfirmDraftResponse {
+                    ok: false,
+                    status: "NOT_FOUND".to_string(),
+                    message: "Draft verifikasi tidak ditemukan.".to_string(),
+                    needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
+                },
+            );
+        }
+        Err(e) => {
+            return (
+                500,
+                ConfirmDraftResponse {
+                    ok: false,
+                    status: "ERROR".to_string(),
+                    message: e,
+                    needs_auth: None,
+                    needs_app_login: None,
+                    login_app: None,
+                },
+            );
+        }
+    };
+
+    if draft.status != "PENDING" {
+        return (
+            400,
+            ConfirmDraftResponse {
+                ok: false,
+                status: draft.status,
+                message: "Draft ini sudah diproses sebelumnya.".to_string(),
+                needs_auth: None,
+                needs_app_login: None,
+                login_app: None,
+            },
+        );
+    }
+
+    let Some(master_tok) = get_decrypted_master_token(db, &draft.target_app) else {
+        return confirm_draft_to_app(client, db, draft_id, req, legacy_profile).await;
+    };
+
+    let mut payload: Value = serde_json::from_str(&draft.payload_json).unwrap_or_else(|_| json!({}));
+    if let (Some(edits), Some(dst_obj)) = (
+        req.edits.as_ref().and_then(|e| e.as_object()),
+        payload.as_object_mut(),
+    ) {
+        for (k, v) in edits {
+            dst_obj.insert(k.clone(), v.clone());
+        }
+    }
+
+    let idem_key = format!("hall-draft-{}", draft.id);
+
+    match draft.target_app.as_str() {
+        "bugar" => {
+            let Some(dev) = device_session.filter(|d| !d.bugar_account_id.trim().is_empty()) else {
+                return (
+                    401,
+                    ConfirmDraftResponse {
+                        ok: false,
+                        status: "NEEDS_APP_LOGIN".to_string(),
+                        message: "Belum login ke akun Bugar. Catatan belum tersimpan ke database."
+                            .to_string(),
+                        needs_auth: None,
+                        needs_app_login: Some(true),
+                        login_app: Some("bugar".to_string()),
+                    },
+                );
+            };
+            let base_url = resolve_bridge_url(db, "bugar", "http://127.0.0.1:8080");
+            let date = payload
+                .get("date")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(today_date_str);
+            let body = build_bugar_bridge_log_body(&draft, &payload, &date);
+            match client
+                .post(format!("{base_url}/api/bridge/v1/logs"))
+                .header("X-Bridge-Token", master_tok.trim())
+                .header("X-Bridge-Account-Id", dev.bugar_account_id.trim())
+                .header("Idempotency-Key", &idem_key)
+                .timeout(Duration::from_secs(6))
+                .json(&body)
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => {
+                    let v = r.json::<Value>().await.unwrap_or_default();
+                    let replay = v
+                        .get("idempotent_replay")
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(false);
+                    let label = if !dev.bugar_display_name.trim().is_empty() {
+                        dev.bugar_display_name.trim()
+                    } else {
+                        dev.bugar_username.trim()
+                    };
+                    let _ = db.update_draft_account_label(&draft.id, label);
+                    let _ = db.update_draft_status(
+                        &draft.id,
+                        "CONFIRMED",
+                        "",
+                        Some(&payload.to_string()),
+                    );
+                    let msg = if replay {
+                        format!("Sudah tersimpan sebelumnya di Bugar ({label}, idempotent).")
+                    } else {
+                        format!("Berhasil disimpan ke Bugar ({label}).")
+                    };
+                    (
+                        200,
+                        ConfirmDraftResponse {
+                            ok: true,
+                            status: "CONFIRMED".to_string(),
+                            message: msg,
+                            needs_auth: None,
+                            needs_app_login: None,
+                            login_app: None,
+                        },
+                    )
+                }
+                Ok(r) => {
+                    let code = r.status().as_u16();
+                    let raw_body = r.text().await.unwrap_or_default();
+                    let detail =
+                        summarize_json_error(&raw_body, "Bridge Bugar menolak permintaan.");
+                    let msg = format!("Bugar Bridge HTTP {code}: {detail}");
+                    let _ = db.update_draft_status(
+                        &draft.id,
+                        "PENDING",
+                        &msg,
+                        Some(&payload.to_string()),
+                    );
+                    (
+                        code,
+                        ConfirmDraftResponse {
+                            ok: false,
+                            status: "PENDING".to_string(),
+                            message: msg,
+                            needs_auth: None,
+                            needs_app_login: None,
+                            login_app: None,
+                        },
+                    )
+                }
+                Err(_) => {
+                    let msg = format!("Gagal mengirim catatan ke Bugar Bridge ({base_url}).");
+                    let _ = db.update_draft_status(
+                        &draft.id,
+                        "PENDING",
+                        &msg,
+                        Some(&payload.to_string()),
+                    );
+                    (
+                        502,
+                        ConfirmDraftResponse {
+                            ok: false,
+                            status: "PENDING".to_string(),
+                            message: msg,
+                            needs_auth: None,
+                            needs_app_login: None,
+                            login_app: None,
+                        },
+                    )
+                }
+            }
+        }
+        "dompetmungil" => {
+            let Some(dev) = device_session.filter(|d| !d.dm_account_id.trim().is_empty()) else {
+                return (
+                    401,
+                    ConfirmDraftResponse {
+                        ok: false,
+                        status: "NEEDS_APP_LOGIN".to_string(),
+                        message:
+                            "Belum login ke akun DompetMungil. Catatan belum tersimpan ke database."
+                                .to_string(),
+                        needs_auth: None,
+                        needs_app_login: Some(true),
+                        login_app: Some("dompetmungil".to_string()),
+                    },
+                );
+            };
+            let base_url = resolve_bridge_url(db, "dompetmungil", "http://127.0.0.1:1100");
+            let mut account_id = req.account_id.unwrap_or_default().trim().to_string();
+            if account_id.is_empty() {
+                account_id = payload
+                    .get("account_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+            }
+            if account_id.is_empty() {
+                account_id = dev.dm_default_wallet_id.trim().to_string();
+            }
+            let mut category_id = req.category_id.unwrap_or_default().trim().to_string();
+            if category_id.is_empty() {
+                category_id = payload
+                    .get("category_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+            }
+            let tx_body = build_dm_bridge_tx_body(&draft, &payload, &account_id, &category_id);
+            match client
+                .post(format!("{base_url}/api/bridge/v1/transactions"))
+                .header("X-Bridge-Token", master_tok.trim())
+                .header("X-Bridge-Account-Id", dev.dm_account_id.trim())
+                .header("Idempotency-Key", &idem_key)
+                .timeout(Duration::from_secs(6))
+                .json(&tx_body)
+                .send()
+                .await
+            {
+                Ok(r) if r.status().is_success() => {
+                    let v = r.json::<Value>().await.unwrap_or_default();
+                    let replay = v
+                        .get("idempotent_replay")
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(false);
+                    let user_label = if !dev.dm_display_name.trim().is_empty() {
+                        dev.dm_display_name.trim()
+                    } else {
+                        dev.dm_username.trim()
+                    };
+                    let full_label = if !dev.dm_default_wallet_name.trim().is_empty()
+                        && account_id == dev.dm_default_wallet_id.trim()
+                    {
+                        format!("{user_label} / {}", dev.dm_default_wallet_name.trim())
+                    } else {
+                        user_label.to_string()
+                    };
+                    let _ = db.update_draft_account_label(&draft.id, &full_label);
+                    let _ = db.update_draft_status(
+                        &draft.id,
+                        "CONFIRMED",
+                        "",
+                        Some(&payload.to_string()),
+                    );
+                    let msg = if replay {
+                        format!(
+                            "Transaksi sudah tersimpan sebelumnya di DompetMungil ({full_label}, idempotent)."
+                        )
+                    } else {
+                        format!("Transaksi berhasil disimpan ke DompetMungil ({full_label}).")
+                    };
+                    (
+                        200,
+                        ConfirmDraftResponse {
+                            ok: true,
+                            status: "CONFIRMED".to_string(),
+                            message: msg,
+                            needs_auth: None,
+                            needs_app_login: None,
+                            login_app: None,
+                        },
+                    )
+                }
+                Ok(r) => {
+                    let code = r.status().as_u16();
+                    let raw_body = r.text().await.unwrap_or_default();
+                    let detail =
+                        summarize_json_error(&raw_body, "Bridge DompetMungil menolak transaksi.");
+                    let msg = format!("DompetMungil Bridge HTTP {code}: {detail}");
+                    let _ = db.update_draft_status(
+                        &draft.id,
+                        "PENDING",
+                        &msg,
+                        Some(&payload.to_string()),
+                    );
+                    (
+                        code,
+                        ConfirmDraftResponse {
+                            ok: false,
+                            status: "PENDING".to_string(),
+                            message: msg,
+                            needs_auth: None,
+                            needs_app_login: None,
+                            login_app: None,
+                        },
+                    )
+                }
+                Err(_) => {
+                    let msg =
+                        format!("Gagal mengirim transaksi ke DompetMungil Bridge ({base_url}).");
+                    let _ = db.update_draft_status(
+                        &draft.id,
+                        "PENDING",
+                        &msg,
+                        Some(&payload.to_string()),
+                    );
+                    (
+                        502,
+                        ConfirmDraftResponse {
+                            ok: false,
+                            status: "PENDING".to_string(),
+                            message: msg,
+                            needs_auth: None,
+                            needs_app_login: None,
+                            login_app: None,
+                        },
+                    )
+                }
+            }
+        }
+        _ => (
+            400,
+            ConfirmDraftResponse {
+                ok: false,
+                status: "PENDING".to_string(),
+                message: "Target aplikasi Bridge tidak didukung.".to_string(),
+                needs_auth: None,
+                needs_app_login: None,
+                login_app: None,
+            },
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -2430,6 +3409,7 @@ mod tests {
             &db,
             "Tadi sarapan mie chili oil sama minum air putih",
             "faisal",
+            "",
             "Akun Faisal",
             "",
             "",

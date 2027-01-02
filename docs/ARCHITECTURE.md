@@ -51,6 +51,19 @@ Binary utama tetap di bawah batas **50 MB** (profil rilis ramping dengan `lto = 
   - `probe_router_models` menolak karakter sensor `•` (HTTP `400`) dan menampilkan ringkasan body error HTTP `401`/`403` asli.
   - `OfficeWorkspace.tsx` memakai `key={`${session.slug}-${session.reloadNonce ?? 0}`}` pada `<iframe>` agar tombol **Lihat di Bugar** / **Lihat di DompetMungil** langsung memuat ulang tampilan terbaru.
 
+## 0.4. Master Bridge Token, Lazy 1-Step Login & Multi-Perangkat (v2.2.04)
+
+- **Tabel Baru `bridge_master_config` & `bridge_device_sessions` (`src/db.rs`)**:
+  - `bridge_master_config` menyimpan 1 token Master (`bhb_...`, scope `read`, `write`, `admin`) per aplikasi (`bugar` dan `dompetmungil`) terenkripsi `ChaCha20Poly1305`, beserta `last_verified_at`, `last_error`, dan `users_count`.
+  - `bridge_device_sessions` menyimpan `token_hash` (SHA-256 hex dari token `bhd_<32-byte-base64url>`), `device_label`, tautan akun Bugar dan DompetMungil, dompet default DompetMungil, masa berlaku 30 hari, `last_used_at`, dan `revoked_at`. Validasi token memakai perbandingan constant-time.
+  - Migrasi idempoten menambahkan `device_session_id` pada `pending_drafts`. Tabel `bridge_profiles` lama tetap disimpan utuh untuk kompatibilitas mundur.
+- **Kontrak API v2.2.04 (`src/v2_api.rs`, `src/main.rs`)**:
+  - Admin (wajib `X-Admin-Token`): `PUT /api/v2/admin/bridge/master`, `POST /api/v2/admin/bridge/master/:app/test`, `GET /api/v2/admin/bridge/devices`, `DELETE /api/v2/admin/bridge/devices/:id`.
+  - Perangkat (`X-Device-Token`): `GET /api/v2/bridge/device/status`, `GET /api/v2/bridge/device/directory?app=`, `POST /api/v2/bridge/device/link`, `PUT /api/v2/bridge/device/wallet`, `POST /api/v2/bridge/device/unlink`, `DELETE /api/v2/bridge/device/sessions/:id` (cek kepemilikan akun, menolak lintas akun dengan HTTP `403`).
+- **Alur Confirm & Lazy Auto-Save (`src/bridge.rs`, `ChatOverlay.tsx`)**:
+  - Bila Master Token aktif untuk aplikasi target, `confirm_draft_with_master` mewajibkan `device_session` tertaut ke akun aplikasi tersebut. Bila belum login, backend mengembalikan `HTTP 401 NEEDS_APP_LOGIN` (`needs_app_login: true`, `login_app`) sementara draft tetap `PENDING`.
+  - Saat pengguna berhasil login melalui **Lazy 1-Step Login Modal**, frontend menyimpan token `bhd_...` dan langsung mengirim ulang konfirmasi `pendingLoginConfirm` dengan header `X-Device-Token`. Backend lalu meneruskan `X-Bridge-Token` (Master), `X-Bridge-Account-Id`, dan `Idempotency-Key: hall-draft-<id>` ke Bugar (`v0.1.9+`) atau DompetMungil (`V04.04.003+`).
+
 ## 1. Skema Arsitektur Sistem
 
 ```mermaid

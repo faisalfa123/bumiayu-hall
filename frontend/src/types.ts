@@ -344,6 +344,9 @@ export interface ChatApiResponse {
   confirmed_now?: boolean;
   needs_profile_unlock?: boolean;
   profile_id?: string;
+  needs_app_login?: boolean;
+  login_app?: 'bugar' | 'dompetmungil' | string;
+  pending_draft_ids?: string[];
   message?: string;
 }
 
@@ -493,12 +496,62 @@ export interface BridgeProfilePublicView {
   is_default: boolean;
 }
 
+export interface BridgeMasterStatusView {
+  app_slug: 'bugar' | 'dompetmungil' | string;
+  token_set: boolean;
+  last_verified_at: number;
+  last_error: string;
+  users_count: number;
+  updated_at: number;
+}
+
+export interface BridgeDeviceSessionView {
+  id: string;
+  device_label: string;
+  bugar_account_id: string;
+  bugar_username: string;
+  bugar_display_name: string;
+  dm_account_id: string;
+  dm_username: string;
+  dm_display_name: string;
+  dm_role: string;
+  dm_default_wallet_id: string;
+  dm_default_wallet_name: string;
+  created_at: number;
+  last_used_at: number;
+  expires_at: number;
+}
+
+export interface BridgeDirectoryUser {
+  id: string;
+  username: string;
+  display_name: string;
+  role?: string;
+  is_app_admin?: boolean;
+}
+
+export interface DeviceStatusResponse {
+  ok: boolean;
+  master_active: boolean;
+  master_configured: {
+    bugar: boolean;
+    dompetmungil: boolean;
+  };
+  session: BridgeDeviceSessionView | null;
+  peer_devices: BridgeDeviceSessionView[];
+  peer_count: number;
+  dm_accounts: BridgeAccountOption[];
+  dm_categories: BridgeCategoryOption[];
+}
+
 export interface AiAdminOverview {
   settings: AiSettingsView;
   models: AiModelView[];
   usage_summary: TokenUsageSummary | null;
   bridge_apps: BridgeAppConfig[];
   bridge_profiles?: BridgeProfileAdminView[];
+  bridge_master?: BridgeMasterStatusView[];
+  bridge_devices?: BridgeDeviceSessionView[];
   router_health: {
     endpoint: string;
     service_active: boolean;

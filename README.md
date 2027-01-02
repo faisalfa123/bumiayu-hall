@@ -6,6 +6,17 @@ Bumiayu Hall tidak membundel binary aplikasi lain ke dalam dirinya. **11 aplikas
 
 Untuk panduan lengkap setup, arti status koneksi, dan troubleshooting Asisten Chat AI (`9router-go` maupun alternatif gratis), baca [docs/AI_GUIDE.md](docs/AI_GUIDE.md). Untuk detail diagram sistem, flowchart instalasi/rollback, struktur direktori, dan kontrak API, baca [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Untuk standar visual, warna, dan aksesibilitas, baca [DESIGN.md](DESIGN.md).
 
+## Pembaruan v2.2.04 (Master Bridge Token, Lazy 1-Step Login & Multi-Perangkat)
+
+- **1 Master Bridge Token per Aplikasi (Pasangan `Bugar v0.1.9` & `DompetMungil V04.04.003`)**:
+  - Admin cukup menempelkan 1 Token Master (`scope: read, write, admin`) per aplikasi yang dibuat lewat CLI terminal server (`bugar --bridge-master-create` dan `dompetmungil -bridge-master-create`). Token disimpan terenkripsi `ChaCha20Poly1305` di `bridge_master_config`.
+  - Kartu manual multi-profil `v2.2.03` disembunyikan di Web Admin (tabel lama `bridge_profiles` tetap aman tanpa dihapus) dan digantikan oleh kartu **Koneksi Bridge Master (1 Token per Aplikasi)** serta daftar **Perangkat Tertaut** dengan tombol **Cabut** 1 langkah.
+- **Lazy 1-Step Device Login & Kontrol Multi-Perangkat (`ChatOverlay.tsx`, `src/v2_api.rs`, `src/db.rs`)**:
+  - Pengguna yang belum login melihat peringatan jelas di layar Chat maupun di dalam Kartu Verifikasi bahwa catatan **belum tersimpan ke database**.
+  - Saat pertama kali menyimpan catatan (atau mengetik `"ya simpan"`), **Lazy 1-Step Login Modal** terbuka otomatis dengan dropdown akun terdaftar live, input username manual, password, dan pintasan **Buka Bugar / DompetMungil (Daftar Akun)**. Begitu login berhasil, perangkat dikunci (`bhd_...`, disimpan sebagai hash SHA-256 selama 30 hari) dan draft tertunda langsung tersimpan otomatis.
+  - Mendukung banyak perangkat per akun (badge `Aktif di N perangkat`), modal **Akun & Perangkat Saya** untuk Ganti Akun, Putus Koneksi, pemilihan dompet default DompetMungil, dan pencabutan mandiri perangkat lain (dilindungi cek kepemilikan `HTTP 403`).
+- **Panduan CLI Lengkap**: lihat Bagian 7 di [docs/AI_GUIDE.md](docs/AI_GUIDE.md) untuk perintah setup **Admin Aplikasi**, batas `max_app_admins`, dan pembuatan Master Bridge Token.
+
 ## Pembaruan v2.2.03 (Integrasi Bridge API v1, Multi-Profil Anti Salah Akun & Anti-Halusinasi)
 
 - **Integrasi Penuh Bridge API v1 (`src/bridge.rs`, `src/db.rs`, `src/v2_api.rs`)**:

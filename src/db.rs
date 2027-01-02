@@ -1,4 +1,7 @@
-use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use base64::{
+    engine::general_purpose::{STANDARD as B64, URL_SAFE_NO_PAD as B64_URL},
+    Engine as _,
+};
 use chacha20poly1305::{
     aead::{Aead, KeyInit},
     ChaCha20Poly1305, Nonce,
@@ -7,6 +10,7 @@ use chrono::Local;
 use rand::RngCore;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -396,8 +400,120 @@ pub struct PendingDraftRow {
     pub error_message: String,
     pub profile_id: String,
     pub account_label: String,
+    #[serde(default)]
+    pub device_session_id: String,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct BridgeMasterConfigRow {
+    pub app_slug: String,
+    pub token_enc: String,
+    pub last_verified_at: i64,
+    pub last_error: String,
+    pub users_count: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BridgeMasterStatusView {
+    pub app_slug: String,
+    pub token_set: bool,
+    pub last_verified_at: i64,
+    pub last_error: String,
+    pub users_count: i64,
+    pub updated_at: i64,
+}
+
+impl From<&BridgeMasterConfigRow> for BridgeMasterStatusView {
+    fn from(r: &BridgeMasterConfigRow) -> Self {
+        Self {
+            app_slug: r.app_slug.clone(),
+            token_set: !r.token_enc.trim().is_empty(),
+            last_verified_at: r.last_verified_at,
+            last_error: r.last_error.clone(),
+            users_count: r.users_count,
+            updated_at: r.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BridgeDeviceSessionRow {
+    pub id: String,
+    pub token_hash: String,
+    pub device_label: String,
+    pub bugar_account_id: String,
+    pub bugar_username: String,
+    pub bugar_display_name: String,
+    pub dm_account_id: String,
+    pub dm_username: String,
+    pub dm_display_name: String,
+    pub dm_role: String,
+    pub dm_default_wallet_id: String,
+    pub dm_default_wallet_name: String,
+    pub created_at: i64,
+    pub last_used_at: i64,
+    pub expires_at: i64,
+    pub revoked_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BridgeDeviceSessionView {
+    pub id: String,
+    pub device_label: String,
+    pub bugar_account_id: String,
+    pub bugar_username: String,
+    pub bugar_display_name: String,
+    pub dm_account_id: String,
+    pub dm_username: String,
+    pub dm_display_name: String,
+    pub dm_role: String,
+    pub dm_default_wallet_id: String,
+    pub dm_default_wallet_name: String,
+    pub created_at: i64,
+    pub last_used_at: i64,
+    pub expires_at: i64,
+}
+
+impl From<&BridgeDeviceSessionRow> for BridgeDeviceSessionView {
+    fn from(r: &BridgeDeviceSessionRow) -> Self {
+        Self {
+            id: r.id.clone(),
+            device_label: r.device_label.clone(),
+            bugar_account_id: r.bugar_account_id.clone(),
+            bugar_username: r.bugar_username.clone(),
+            bugar_display_name: r.bugar_display_name.clone(),
+            dm_account_id: r.dm_account_id.clone(),
+            dm_username: r.dm_username.clone(),
+            dm_display_name: r.dm_display_name.clone(),
+            dm_role: r.dm_role.clone(),
+            dm_default_wallet_id: r.dm_default_wallet_id.clone(),
+            dm_default_wallet_name: r.dm_default_wallet_name.clone(),
+            created_at: r.created_at,
+            last_used_at: r.last_used_at,
+            expires_at: r.expires_at,
+        }
+    }
+}
+
+pub fn hash_device_token(raw: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw.trim().as_bytes());
+    let digest = hasher.finalize();
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn constant_time_eq_bytes(a: &[u8], b: &[u8]) -> bool {
+    let max_len = a.len().max(b.len());
+    let mut diff = a.len() ^ b.len();
+    for i in 0..max_len {
+        let ab = *a.get(i).unwrap_or(&0);
+        let bb = *b.get(i).unwrap_or(&0);
+        diff |= (ab ^ bb) as usize;
+    }
+    diff == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -646,6 +762,36 @@ impl HallDb {
                 profile_id TEXT NOT NULL,
                 expires_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS bridge_master_config (
+                app_slug TEXT PRIMARY KEY CHECK (app_slug IN ('bugar', 'dompetmungil')),
+                token_enc TEXT NOT NULL DEFAULT '',
+                last_verified_at INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT NOT NULL DEFAULT '',
+                users_count INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS bridge_device_sessions (
+                id TEXT PRIMARY KEY,
+                token_hash TEXT NOT NULL UNIQUE,
+                device_label TEXT NOT NULL DEFAULT '',
+                bugar_account_id TEXT NOT NULL DEFAULT '',
+                bugar_username TEXT NOT NULL DEFAULT '',
+                bugar_display_name TEXT NOT NULL DEFAULT '',
+                dm_account_id TEXT NOT NULL DEFAULT '',
+                dm_username TEXT NOT NULL DEFAULT '',
+                dm_display_name TEXT NOT NULL DEFAULT '',
+                dm_role TEXT NOT NULL DEFAULT '',
+                dm_default_wallet_id TEXT NOT NULL DEFAULT '',
+                dm_default_wallet_name TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                last_used_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                revoked_at INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_device_sessions_active
+                ON bridge_device_sessions (revoked_at, expires_at);
             "#,
         )
         .map_err(|e| format!("Gagal inisialisasi skema hall.db: {e}"))?;
@@ -657,6 +803,7 @@ impl HallDb {
             "ALTER TABLE ai_settings ADD COLUMN ai_bind_host TEXT NOT NULL DEFAULT '127.0.0.1'",
             "ALTER TABLE pending_drafts ADD COLUMN profile_id TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE pending_drafts ADD COLUMN account_label TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE pending_drafts ADD COLUMN device_session_id TEXT NOT NULL DEFAULT ''",
         ];
         for sql in migrations {
             let _ = conn.execute(sql, []);
@@ -673,6 +820,15 @@ impl HallDb {
             params![DEFAULT_ROUTER_URL, now],
         )
         .map_err(|e| format!("Gagal seed ai_settings: {e}"))?;
+
+        for slug in ["bugar", "dompetmungil"] {
+            conn.execute(
+                "INSERT OR IGNORE INTO bridge_master_config (app_slug, token_enc, last_verified_at, last_error, users_count, updated_at)
+                 VALUES (?1, '', 0, '', 0, ?2)",
+                params![slug, now],
+            )
+            .map_err(|e| format!("Gagal seed bridge_master_config ({slug}): {e}"))?;
+        }
 
         let model_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM ai_models", [], |r| r.get(0))
@@ -1863,8 +2019,8 @@ impl HallDb {
     pub fn create_draft(&self, draft: &PendingDraftRow) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
         conn.execute(
-            "INSERT INTO pending_drafts (id, target_app, draft_type, title, summary, payload_json, status, error_message, profile_id, account_label, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            "INSERT INTO pending_drafts (id, target_app, draft_type, title, summary, payload_json, status, error_message, profile_id, account_label, device_session_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 draft.id,
                 draft.target_app,
@@ -1876,6 +2032,7 @@ impl HallDb {
                 draft.error_message,
                 draft.profile_id,
                 draft.account_label,
+                draft.device_session_id,
                 draft.created_at,
                 draft.updated_at
             ],
@@ -1887,7 +2044,7 @@ impl HallDb {
     pub fn get_draft(&self, id: &str) -> Result<Option<PendingDraftRow>, String> {
         let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
         conn.query_row(
-            "SELECT id, target_app, draft_type, title, summary, payload_json, status, error_message, profile_id, account_label, created_at, updated_at
+            "SELECT id, target_app, draft_type, title, summary, payload_json, status, error_message, profile_id, account_label, device_session_id, created_at, updated_at
              FROM pending_drafts WHERE id = ?1",
             params![id.trim()],
             |r| {
@@ -1902,8 +2059,9 @@ impl HallDb {
                     error_message: r.get(7)?,
                     profile_id: r.get(8)?,
                     account_label: r.get(9)?,
-                    created_at: r.get(10)?,
-                    updated_at: r.get(11)?,
+                    device_session_id: r.get(10)?,
+                    created_at: r.get(11)?,
+                    updated_at: r.get(12)?,
                 })
             },
         )
@@ -1921,7 +2079,7 @@ impl HallDb {
         let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, target_app, draft_type, title, summary, payload_json, status, error_message, profile_id, account_label, created_at, updated_at
+                "SELECT id, target_app, draft_type, title, summary, payload_json, status, error_message, profile_id, account_label, device_session_id, created_at, updated_at
                  FROM pending_drafts
                  WHERE status = 'PENDING' AND profile_id = ?1 AND created_at >= ?2
                  ORDER BY created_at ASC, id ASC",
@@ -1940,8 +2098,9 @@ impl HallDb {
                     error_message: r.get(7)?,
                     profile_id: r.get(8)?,
                     account_label: r.get(9)?,
-                    created_at: r.get(10)?,
-                    updated_at: r.get(11)?,
+                    device_session_id: r.get(10)?,
+                    created_at: r.get(11)?,
+                    updated_at: r.get(12)?,
                 })
             })
             .map_err(|e| format!("Gagal membaca pending drafts: {e}"))?;
@@ -1950,6 +2109,543 @@ impl HallDb {
             out.push(row.map_err(|e| format!("Decode pending draft: {e}"))?);
         }
         Ok(out)
+    }
+
+    pub fn list_pending_drafts_for_device(
+        &self,
+        device_session_id: &str,
+        max_age_secs: i64,
+    ) -> Result<Vec<PendingDraftRow>, String> {
+        let cutoff = now_unix_i64() - max_age_secs.max(60);
+        let dsid = device_session_id.trim();
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, target_app, draft_type, title, summary, payload_json, status, error_message, profile_id, account_label, device_session_id, created_at, updated_at
+                 FROM pending_drafts
+                 WHERE status = 'PENDING' AND device_session_id = ?1 AND created_at >= ?2
+                 ORDER BY created_at ASC, id ASC",
+            )
+            .map_err(|e| format!("Gagal query pending drafts perangkat: {e}"))?;
+        let rows = stmt
+            .query_map(params![dsid, cutoff], |r| {
+                Ok(PendingDraftRow {
+                    id: r.get(0)?,
+                    target_app: r.get(1)?,
+                    draft_type: r.get(2)?,
+                    title: r.get(3)?,
+                    summary: r.get(4)?,
+                    payload_json: r.get(5)?,
+                    status: r.get(6)?,
+                    error_message: r.get(7)?,
+                    profile_id: r.get(8)?,
+                    account_label: r.get(9)?,
+                    device_session_id: r.get(10)?,
+                    created_at: r.get(11)?,
+                    updated_at: r.get(12)?,
+                })
+            })
+            .map_err(|e| format!("Gagal membaca pending drafts perangkat: {e}"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("Decode pending draft: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn update_draft_account_label(&self, id: &str, account_label: &str) -> Result<(), String> {
+        let now = now_unix_i64();
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        conn.execute(
+            "UPDATE pending_drafts SET account_label = ?1, updated_at = ?2 WHERE id = ?3",
+            params![account_label.trim(), now, id.trim()],
+        )
+        .map_err(|e| format!("Gagal memperbarui label akun draft: {e}"))?;
+        Ok(())
+    }
+
+    pub fn get_bridge_master_config(
+        &self,
+        app_slug: &str,
+    ) -> Result<Option<BridgeMasterConfigRow>, String> {
+        let slug = app_slug.trim().to_ascii_lowercase();
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        conn.query_row(
+            "SELECT app_slug, token_enc, last_verified_at, last_error, users_count, updated_at
+             FROM bridge_master_config WHERE app_slug = ?1",
+            params![slug],
+            |r| {
+                Ok(BridgeMasterConfigRow {
+                    app_slug: r.get(0)?,
+                    token_enc: r.get(1)?,
+                    last_verified_at: r.get(2)?,
+                    last_error: r.get(3)?,
+                    users_count: r.get(4)?,
+                    updated_at: r.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| format!("Gagal membaca bridge_master_config: {e}"))
+    }
+
+    pub fn list_bridge_master_configs(&self) -> Result<Vec<BridgeMasterConfigRow>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT app_slug, token_enc, last_verified_at, last_error, users_count, updated_at
+                 FROM bridge_master_config ORDER BY app_slug ASC",
+            )
+            .map_err(|e| format!("Gagal query bridge_master_config: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(BridgeMasterConfigRow {
+                    app_slug: r.get(0)?,
+                    token_enc: r.get(1)?,
+                    last_verified_at: r.get(2)?,
+                    last_error: r.get(3)?,
+                    users_count: r.get(4)?,
+                    updated_at: r.get(5)?,
+                })
+            })
+            .map_err(|e| format!("Gagal membaca daftar bridge_master_config: {e}"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("Decode bridge_master_config: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_bridge_master_config(
+        &self,
+        app_slug: &str,
+        token_raw: Option<&str>,
+        clear_token: bool,
+    ) -> Result<BridgeMasterConfigRow, String> {
+        let slug = app_slug.trim().to_ascii_lowercase();
+        if slug != "bugar" && slug != "dompetmungil" {
+            return Err("Aplikasi Bridge Master hanya mendukung 'bugar' atau 'dompetmungil'.".to_string());
+        }
+        let now = now_unix_i64();
+        let new_enc = if clear_token {
+            Some(String::new())
+        } else if let Some(raw) = token_raw.map(str::trim).filter(|s| !s.is_empty()) {
+            if raw.contains('\u{2022}') {
+                return Err("Token Master mengandung karakter sensor (•). Tempel token asli bhb_...".to_string());
+            }
+            Some(self.encrypt_secret(raw)?)
+        } else {
+            None
+        };
+
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        if let Some(enc) = new_enc {
+            conn.execute(
+                "INSERT INTO bridge_master_config (app_slug, token_enc, last_verified_at, last_error, users_count, updated_at)
+                 VALUES (?1, ?2, 0, '', 0, ?3)
+                 ON CONFLICT(app_slug) DO UPDATE SET token_enc = ?2, last_verified_at = 0, last_error = '', users_count = 0, updated_at = ?3",
+                params![slug, enc, now],
+            )
+            .map_err(|e| format!("Gagal menyimpan bridge_master_config: {e}"))?;
+        } else {
+            conn.execute(
+                "INSERT OR IGNORE INTO bridge_master_config (app_slug, token_enc, last_verified_at, last_error, users_count, updated_at)
+                 VALUES (?1, '', 0, '', 0, ?2)",
+                params![slug, now],
+            )
+            .map_err(|e| format!("Gagal inisialisasi bridge_master_config: {e}"))?;
+        }
+        drop(conn);
+        self.get_bridge_master_config(&slug)?
+            .ok_or_else(|| "Konfigurasi Bridge Master tidak ditemukan.".to_string())
+    }
+
+    pub fn update_bridge_master_probe(
+        &self,
+        app_slug: &str,
+        ok: bool,
+        err_msg: &str,
+        users_count: i64,
+    ) -> Result<(), String> {
+        let slug = app_slug.trim().to_ascii_lowercase();
+        let now = now_unix_i64();
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        if ok {
+            conn.execute(
+                "UPDATE bridge_master_config SET last_verified_at = ?1, last_error = '', users_count = ?2, updated_at = ?1 WHERE app_slug = ?3",
+                params![now, users_count.max(0), slug],
+            )
+            .map_err(|e| format!("Gagal memperbarui status uji Bridge Master: {e}"))?;
+        } else {
+            conn.execute(
+                "UPDATE bridge_master_config SET last_error = ?1, updated_at = ?2 WHERE app_slug = ?3",
+                params![err_msg.trim(), now, slug],
+            )
+            .map_err(|e| format!("Gagal mencatat error uji Bridge Master: {e}"))?;
+        }
+        Ok(())
+    }
+
+    pub fn has_any_master_bridge_configured(&self) -> bool {
+        self.list_bridge_master_configs()
+            .unwrap_or_default()
+            .iter()
+            .any(|c| !c.token_enc.trim().is_empty())
+    }
+
+    pub fn get_device_session_by_id(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<BridgeDeviceSessionRow>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        conn.query_row(
+            "SELECT id, token_hash, device_label, bugar_account_id, bugar_username, bugar_display_name,
+                    dm_account_id, dm_username, dm_display_name, dm_role, dm_default_wallet_id, dm_default_wallet_name,
+                    created_at, last_used_at, expires_at, revoked_at
+             FROM bridge_device_sessions WHERE id = ?1",
+            params![session_id.trim()],
+            |r| {
+                Ok(BridgeDeviceSessionRow {
+                    id: r.get(0)?,
+                    token_hash: r.get(1)?,
+                    device_label: r.get(2)?,
+                    bugar_account_id: r.get(3)?,
+                    bugar_username: r.get(4)?,
+                    bugar_display_name: r.get(5)?,
+                    dm_account_id: r.get(6)?,
+                    dm_username: r.get(7)?,
+                    dm_display_name: r.get(8)?,
+                    dm_role: r.get(9)?,
+                    dm_default_wallet_id: r.get(10)?,
+                    dm_default_wallet_name: r.get(11)?,
+                    created_at: r.get(12)?,
+                    last_used_at: r.get(13)?,
+                    expires_at: r.get(14)?,
+                    revoked_at: r.get(15)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| format!("Gagal membaca sesi perangkat: {e}"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_or_update_device_session(
+        &self,
+        existing_session_id: Option<&str>,
+        device_label: &str,
+        app_slug: &str,
+        account_id: &str,
+        username: &str,
+        display_name: &str,
+        role: &str,
+        default_wallet_id: &str,
+        default_wallet_name: &str,
+    ) -> Result<(Option<String>, BridgeDeviceSessionRow), String> {
+        let now = now_unix_i64();
+        let expires_at = now + 30 * 86_400;
+        let label_clean: String = device_label.trim().chars().take(80).collect();
+
+        if let Some(sid) = existing_session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(cur) = self.get_device_session_by_id(sid)? {
+                if cur.revoked_at == 0 && cur.expires_at > now {
+                    let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+                    let next_label = if label_clean.is_empty() {
+                        cur.device_label.as_str()
+                    } else {
+                        label_clean.as_str()
+                    };
+                    if app_slug == "bugar" {
+                        conn.execute(
+                            "UPDATE bridge_device_sessions
+                             SET device_label = ?1, bugar_account_id = ?2, bugar_username = ?3, bugar_display_name = ?4,
+                                 last_used_at = ?5, expires_at = ?6
+                             WHERE id = ?7",
+                            params![next_label, account_id.trim(), username.trim(), display_name.trim(), now, expires_at, sid],
+                        )
+                        .map_err(|e| format!("Gagal memperbarui tautan Bugar perangkat: {e}"))?;
+                    } else if app_slug == "dompetmungil" {
+                        conn.execute(
+                            "UPDATE bridge_device_sessions
+                             SET device_label = ?1, dm_account_id = ?2, dm_username = ?3, dm_display_name = ?4,
+                                 dm_role = ?5, dm_default_wallet_id = ?6, dm_default_wallet_name = ?7,
+                                 last_used_at = ?8, expires_at = ?9
+                             WHERE id = ?10",
+                            params![
+                                next_label,
+                                account_id.trim(),
+                                username.trim(),
+                                display_name.trim(),
+                                role.trim(),
+                                default_wallet_id.trim(),
+                                default_wallet_name.trim(),
+                                now,
+                                expires_at,
+                                sid
+                            ],
+                        )
+                        .map_err(|e| format!("Gagal memperbarui tautan DompetMungil perangkat: {e}"))?;
+                    }
+                    drop(conn);
+                    let updated = self
+                        .get_device_session_by_id(sid)?
+                        .ok_or_else(|| "Sesi perangkat tidak ditemukan setelah diperbarui.".to_string())?;
+                    return Ok((None, updated));
+                }
+            }
+        }
+
+        let mut raw_bytes = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut raw_bytes);
+        let raw_token = format!("bhd_{}", B64_URL.encode(raw_bytes));
+        let token_hash = hash_device_token(&raw_token);
+        let mut id_bytes = [0u8; 8];
+        rand::thread_rng().fill_bytes(&mut id_bytes);
+        let id = format!(
+            "dev_{}",
+            id_bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        );
+        let (b_id, b_user, b_name) = if app_slug == "bugar" {
+            (account_id.trim(), username.trim(), display_name.trim())
+        } else {
+            ("", "", "")
+        };
+        let (d_id, d_user, d_name, d_role, d_wid, d_wname) = if app_slug == "dompetmungil" {
+            (
+                account_id.trim(),
+                username.trim(),
+                display_name.trim(),
+                role.trim(),
+                default_wallet_id.trim(),
+                default_wallet_name.trim(),
+            )
+        } else {
+            ("", "", "", "", "", "")
+        };
+
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        conn.execute(
+            "INSERT INTO bridge_device_sessions
+             (id, token_hash, device_label, bugar_account_id, bugar_username, bugar_display_name,
+              dm_account_id, dm_username, dm_display_name, dm_role, dm_default_wallet_id, dm_default_wallet_name,
+              created_at, last_used_at, expires_at, revoked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?14, 0)",
+            params![
+                id,
+                token_hash,
+                label_clean,
+                b_id,
+                b_user,
+                b_name,
+                d_id,
+                d_user,
+                d_name,
+                d_role,
+                d_wid,
+                d_wname,
+                now,
+                expires_at
+            ],
+        )
+        .map_err(|e| format!("Gagal membuat sesi perangkat: {e}"))?;
+        drop(conn);
+
+        let created = self
+            .get_device_session_by_id(&id)?
+            .ok_or_else(|| "Sesi perangkat tidak ditemukan setelah dibuat.".to_string())?;
+        Ok((Some(raw_token), created))
+    }
+
+    pub fn verify_device_session(&self, raw_token: &str) -> Option<BridgeDeviceSessionRow> {
+        let trimmed = raw_token.trim();
+        if trimmed.is_empty() || !trimmed.starts_with("bhd_") {
+            return None;
+        }
+        let target_hash = hash_device_token(trimmed);
+        let now = now_unix_i64();
+        let conn = self.conn.lock().ok()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, token_hash, device_label, bugar_account_id, bugar_username, bugar_display_name,
+                        dm_account_id, dm_username, dm_display_name, dm_role, dm_default_wallet_id, dm_default_wallet_name,
+                        created_at, last_used_at, expires_at, revoked_at
+                 FROM bridge_device_sessions
+                 WHERE revoked_at = 0 AND expires_at > ?1",
+            )
+            .ok()?;
+        let rows = stmt
+            .query_map(params![now], |r| {
+                Ok(BridgeDeviceSessionRow {
+                    id: r.get(0)?,
+                    token_hash: r.get(1)?,
+                    device_label: r.get(2)?,
+                    bugar_account_id: r.get(3)?,
+                    bugar_username: r.get(4)?,
+                    bugar_display_name: r.get(5)?,
+                    dm_account_id: r.get(6)?,
+                    dm_username: r.get(7)?,
+                    dm_display_name: r.get(8)?,
+                    dm_role: r.get(9)?,
+                    dm_default_wallet_id: r.get(10)?,
+                    dm_default_wallet_name: r.get(11)?,
+                    created_at: r.get(12)?,
+                    last_used_at: r.get(13)?,
+                    expires_at: r.get(14)?,
+                    revoked_at: r.get(15)?,
+                })
+            })
+            .ok()?;
+        let mut matched: Option<BridgeDeviceSessionRow> = None;
+        for row in rows.flatten() {
+            if constant_time_eq_bytes(row.token_hash.as_bytes(), target_hash.as_bytes()) {
+                matched = Some(row);
+            }
+        }
+        drop(stmt);
+        if let Some(mut m) = matched {
+            let _ = conn.execute(
+                "UPDATE bridge_device_sessions SET last_used_at = ?1 WHERE id = ?2",
+                params![now, m.id],
+            );
+            m.last_used_at = now;
+            return Some(m);
+        }
+        None
+    }
+
+    pub fn update_device_wallet(
+        &self,
+        session_id: &str,
+        wallet_id: &str,
+        wallet_name: &str,
+    ) -> Result<Option<BridgeDeviceSessionRow>, String> {
+        let now = now_unix_i64();
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        conn.execute(
+            "UPDATE bridge_device_sessions
+             SET dm_default_wallet_id = ?1, dm_default_wallet_name = ?2, last_used_at = ?3
+             WHERE id = ?4 AND revoked_at = 0",
+            params![wallet_id.trim(), wallet_name.trim(), now, session_id.trim()],
+        )
+        .map_err(|e| format!("Gagal menyimpan dompet default perangkat: {e}"))?;
+        drop(conn);
+        self.get_device_session_by_id(session_id)
+    }
+
+    pub fn unlink_device_app(
+        &self,
+        session_id: &str,
+        app_slug: &str,
+    ) -> Result<Option<BridgeDeviceSessionRow>, String> {
+        let now = now_unix_i64();
+        let slug = app_slug.trim().to_ascii_lowercase();
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        match slug.as_str() {
+            "bugar" => {
+                conn.execute(
+                    "UPDATE bridge_device_sessions
+                     SET bugar_account_id = '', bugar_username = '', bugar_display_name = '', last_used_at = ?1
+                     WHERE id = ?2",
+                    params![now, session_id.trim()],
+                )
+                .map_err(|e| format!("Gagal memutus tautan Bugar: {e}"))?;
+            }
+            "dompetmungil" => {
+                conn.execute(
+                    "UPDATE bridge_device_sessions
+                     SET dm_account_id = '', dm_username = '', dm_display_name = '', dm_role = '',
+                         dm_default_wallet_id = '', dm_default_wallet_name = '', last_used_at = ?1
+                     WHERE id = ?2",
+                    params![now, session_id.trim()],
+                )
+                .map_err(|e| format!("Gagal memutus tautan DompetMungil: {e}"))?;
+            }
+            "all" | "" => {
+                conn.execute(
+                    "UPDATE bridge_device_sessions
+                     SET bugar_account_id = '', bugar_username = '', bugar_display_name = '',
+                         dm_account_id = '', dm_username = '', dm_display_name = '', dm_role = '',
+                         dm_default_wallet_id = '', dm_default_wallet_name = '',
+                         revoked_at = ?1, last_used_at = ?1
+                     WHERE id = ?2",
+                    params![now, session_id.trim()],
+                )
+                .map_err(|e| format!("Gagal memutus sesi perangkat: {e}"))?;
+            }
+            _ => return Err("Target aplikasi unlink tidak dikenali.".to_string()),
+        }
+        drop(conn);
+        self.get_device_session_by_id(session_id)
+    }
+
+    pub fn list_active_device_sessions(&self) -> Result<Vec<BridgeDeviceSessionView>, String> {
+        let now = now_unix_i64();
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, device_label, bugar_account_id, bugar_username, bugar_display_name,
+                        dm_account_id, dm_username, dm_display_name, dm_role, dm_default_wallet_id, dm_default_wallet_name,
+                        created_at, last_used_at, expires_at
+                 FROM bridge_device_sessions
+                 WHERE revoked_at = 0 AND expires_at > ?1
+                 ORDER BY last_used_at DESC, created_at DESC",
+            )
+            .map_err(|e| format!("Gagal query sesi perangkat aktif: {e}"))?;
+        let rows = stmt
+            .query_map(params![now], |r| {
+                Ok(BridgeDeviceSessionView {
+                    id: r.get(0)?,
+                    device_label: r.get(1)?,
+                    bugar_account_id: r.get(2)?,
+                    bugar_username: r.get(3)?,
+                    bugar_display_name: r.get(4)?,
+                    dm_account_id: r.get(5)?,
+                    dm_username: r.get(6)?,
+                    dm_display_name: r.get(7)?,
+                    dm_role: r.get(8)?,
+                    dm_default_wallet_id: r.get(9)?,
+                    dm_default_wallet_name: r.get(10)?,
+                    created_at: r.get(11)?,
+                    last_used_at: r.get(12)?,
+                    expires_at: r.get(13)?,
+                })
+            })
+            .map_err(|e| format!("Gagal membaca sesi perangkat aktif: {e}"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("Decode sesi perangkat: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_peer_device_sessions(
+        &self,
+        session: &BridgeDeviceSessionRow,
+    ) -> Result<Vec<BridgeDeviceSessionView>, String> {
+        let all = self.list_active_device_sessions()?;
+        let out = all
+            .into_iter()
+            .filter(|v| {
+                let same_bugar = !session.bugar_account_id.is_empty()
+                    && v.bugar_account_id == session.bugar_account_id;
+                let same_dm = !session.dm_account_id.is_empty()
+                    && v.dm_account_id == session.dm_account_id;
+                same_bugar || same_dm || v.id == session.id
+            })
+            .collect();
+        Ok(out)
+    }
+
+    pub fn revoke_device_session(&self, session_id: &str) -> Result<bool, String> {
+        let now = now_unix_i64();
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        let changed = conn
+            .execute(
+                "UPDATE bridge_device_sessions SET revoked_at = ?1 WHERE id = ?2 AND revoked_at = 0",
+                params![now, session_id.trim()],
+            )
+            .map_err(|e| format!("Gagal mencabut sesi perangkat: {e}"))?;
+        Ok(changed > 0)
     }
 
     pub fn update_draft_status(

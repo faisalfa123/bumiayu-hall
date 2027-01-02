@@ -206,6 +206,47 @@ pub fn build_app(state: AppState) -> Router {
             "/api/v2/admin/bridge/profiles/:id/test",
             post(v2_api::admin_test_bridge_profile_handler),
         )
+        // v2.2.04 Master Bridge Token & Device Session routes
+        .route(
+            "/api/v2/bridge/device/status",
+            get(v2_api::bridge_device_status_handler),
+        )
+        .route(
+            "/api/v2/bridge/device/directory",
+            get(v2_api::bridge_device_directory_handler),
+        )
+        .route(
+            "/api/v2/bridge/device/link",
+            post(v2_api::bridge_device_link_handler),
+        )
+        .route(
+            "/api/v2/bridge/device/wallet",
+            axum::routing::put(v2_api::bridge_device_wallet_handler),
+        )
+        .route(
+            "/api/v2/bridge/device/unlink",
+            post(v2_api::bridge_device_unlink_handler),
+        )
+        .route(
+            "/api/v2/bridge/device/sessions/:id",
+            axum::routing::delete(v2_api::bridge_device_revoke_peer_handler),
+        )
+        .route(
+            "/api/v2/admin/bridge/master",
+            axum::routing::put(v2_api::admin_upsert_bridge_master_handler),
+        )
+        .route(
+            "/api/v2/admin/bridge/master/:app/test",
+            post(v2_api::admin_test_bridge_master_handler),
+        )
+        .route(
+            "/api/v2/admin/bridge/devices",
+            get(v2_api::admin_list_bridge_devices_handler),
+        )
+        .route(
+            "/api/v2/admin/bridge/devices/:id",
+            axum::routing::delete(v2_api::admin_revoke_bridge_device_handler),
+        )
         .route(
             "/api/v2/admin/privacy/test-mask",
             post(v2_api::admin_test_mask_handler),
@@ -3281,5 +3322,381 @@ mod tests {
         assert_eq!(probe_401.auth_ok, false);
         assert_eq!(probe_401.status_code, 401);
         assert!(probe_401.message.contains("Invalid gateway key from mock 9router"), "Expected raw 401 message, got: {}", probe_401.message);
+    }
+
+    #[tokio::test]
+    async fn test_v2204_master_bridge_lazy_login_multidevice_and_admin_revoke() {
+        use axum::extract::State as AxState;
+        use std::sync::{Arc, Mutex};
+        use tokio::net::TcpListener;
+
+        #[derive(Clone, Default)]
+        struct MasterMockState {
+            bugar_writes: Arc<Mutex<Vec<(String, String, String, serde_json::Value)>>>,
+        }
+        let mstate = MasterMockState::default();
+
+        let mock_bugar = Router::new()
+            .route(
+                "/api/bridge/v1/health",
+                get(|headers: axum::http::HeaderMap| async move {
+                    let tok = headers
+                        .get("x-bridge-token")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if tok == "bhb_master_bugar" {
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "ok": true,
+                                "app": "bugar",
+                                "api_version": "1",
+                                "is_master": true,
+                                "scopes": ["read", "write", "admin"],
+                                "users_count": 2
+                            })),
+                        )
+                    } else if tok == "bhb_non_master" {
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "ok": true,
+                                "app": "bugar",
+                                "api_version": "1",
+                                "is_master": false,
+                                "scopes": ["read", "write"],
+                                "users_count": 0
+                            })),
+                        )
+                    } else {
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            Json(serde_json::json!({ "ok": false, "message": "Invalid token" })),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/api/bridge/v1/users",
+                get(|headers: axum::http::HeaderMap| async move {
+                    let tok = headers
+                        .get("x-bridge-token")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if tok != "bhb_master_bugar" {
+                        return (
+                            StatusCode::FORBIDDEN,
+                            Json(serde_json::json!({ "ok": false, "message": "Master only" })),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "ok": true,
+                            "users": [
+                                { "id": "u_faisal", "username": "faisal", "display_name": "Faisal", "is_app_admin": true },
+                                { "id": "u_rina", "username": "rina", "display_name": "Rina", "is_app_admin": false }
+                            ]
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/api/bridge/v1/users/verify",
+                post(|Json(body): Json<serde_json::Value>| async move {
+                    let u = body["username"].as_str().unwrap_or("");
+                    let p = body["password"].as_str().unwrap_or("");
+                    if u == "faisal" && p == "pass-faisal" {
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "ok": true,
+                                "user": { "id": "u_faisal", "username": "faisal", "display_name": "Faisal" }
+                            })),
+                        )
+                    } else if u == "rina" && p == "pass-rina" {
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "ok": true,
+                                "user": { "id": "u_rina", "username": "rina", "display_name": "Rina" }
+                            })),
+                        )
+                    } else {
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            Json(serde_json::json!({ "ok": false, "message": "Username atau password salah" })),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/api/bridge/v1/logs",
+                post(
+                    |AxState(st): AxState<MasterMockState>,
+                     headers: axum::http::HeaderMap,
+                     Json(body): Json<serde_json::Value>| async move {
+                        let tok = headers
+                            .get("x-bridge-token")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        let acct = headers
+                            .get("x-bridge-account-id")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        let idem = headers
+                            .get("idempotency-key")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("")
+                            .to_string();
+                        st.bugar_writes.lock().unwrap().push((tok, acct, idem, body));
+                        (
+                            StatusCode::CREATED,
+                            Json(serde_json::json!({ "ok": true, "idempotent_replay": false })),
+                        )
+                    },
+                ),
+            )
+            .with_state(mstate.clone());
+
+        let b_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let b_addr = b_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(b_listener, mock_bugar).await;
+        });
+
+        let (base, admin_token, _cfg, hall_db) = spawn_test_server_full().await;
+        let client = Client::new();
+        hall_db
+            .upsert_bridge_app(&db::BridgeAppRow {
+                slug: "bugar".to_string(),
+                display_name: "Bugar".to_string(),
+                app_type: "bugar".to_string(),
+                local_url: format!("http://{b_addr}"),
+                enabled: true,
+                aliases: "bugar".to_string(),
+            })
+            .unwrap();
+
+        // 1. Admin rejects non-master token on probe, then accepts Master token
+        let unauth_admin = client
+            .put(format!("{base}/api/v2/admin/bridge/master"))
+            .json(&serde_json::json!({ "app_slug": "bugar", "token": "bhb_non_master" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth_admin.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        client
+            .put(format!("{base}/api/v2/admin/bridge/master"))
+            .header("X-Admin-Token", &admin_token)
+            .json(&serde_json::json!({ "app_slug": "bugar", "token": "bhb_non_master" }))
+            .send()
+            .await
+            .unwrap();
+        let bad_probe: serde_json::Value = client
+            .post(format!("{base}/api/v2/admin/bridge/master/bugar/test"))
+            .header("X-Admin-Token", &admin_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(bad_probe["ok"], false);
+
+        client
+            .put(format!("{base}/api/v2/admin/bridge/master"))
+            .header("X-Admin-Token", &admin_token)
+            .json(&serde_json::json!({ "app_slug": "bugar", "token": "bhb_master_bugar" }))
+            .send()
+            .await
+            .unwrap();
+        let good_probe: serde_json::Value = client
+            .post(format!("{base}/api/v2/admin/bridge/master/bugar/test"))
+            .header("X-Admin-Token", &admin_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(good_probe["ok"], true);
+        assert_eq!(good_probe["probe"]["users_count"], 2);
+
+        // 2. Unlinked draft creation & confirm returns 401 NEEDS_APP_LOGIN with zero upstream writes
+        let drafts = bridge::parse_and_store_local_drafts_for_profile(
+            &hall_db,
+            "Tadi lari pagi 5 km 30 menit",
+            "",
+            "",
+            "Belum login Bugar (belum tersimpan)",
+            "",
+            "",
+            "",
+        );
+        assert_eq!(drafts.len(), 1);
+        let did = drafts[0].id.clone();
+
+        let confirm_unlinked = client
+            .post(format!("{base}/api/v2/bridge/drafts/{did}/confirm"))
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(confirm_unlinked.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let cu_json: serde_json::Value = confirm_unlinked.json().await.unwrap();
+        assert_eq!(cu_json["status"], "NEEDS_APP_LOGIN");
+        assert_eq!(cu_json["needs_app_login"], true);
+        assert_eq!(cu_json["login_app"], "bugar");
+        assert_eq!(mstate.bugar_writes.lock().unwrap().len(), 0);
+        assert_eq!(hall_db.get_draft(&did).unwrap().unwrap().status, "PENDING");
+
+        // 3. Lazy 1-step login: directory + link + immediate confirm sends Master + Account ID + Idempotency-Key
+        let dir_json: serde_json::Value = client
+            .get(format!("{base}/api/v2/bridge/device/directory?app=bugar"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(dir_json["users"].as_array().unwrap().len(), 2);
+
+        let link1: serde_json::Value = client
+            .post(format!("{base}/api/v2/bridge/device/link"))
+            .json(&serde_json::json!({
+                "app": "bugar",
+                "username": "faisal",
+                "password": "pass-faisal",
+                "device_label": "HP Faisal"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(link1["ok"], true);
+        let dev1_tok = link1["device_token"].as_str().unwrap().to_string();
+        assert!(dev1_tok.starts_with("bhd_"));
+        let dev1_id = link1["session"]["id"].as_str().unwrap().to_string();
+
+        let confirm_ok: serde_json::Value = client
+            .post(format!("{base}/api/v2/bridge/drafts/{did}/confirm"))
+            .header("X-Device-Token", &dev1_tok)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(confirm_ok["ok"], true);
+        assert_eq!(confirm_ok["status"], "CONFIRMED");
+        let writes = mstate.bugar_writes.lock().unwrap().clone();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].0, "bhb_master_bugar");
+        assert_eq!(writes[0].1, "u_faisal");
+        assert_eq!(writes[0].2, format!("hall-draft-{did}"));
+
+        // 4. Multi-device peer count == 2, cross-user revoke -> 403, self-service peer revoke -> 200
+        let link2: serde_json::Value = client
+            .post(format!("{base}/api/v2/bridge/device/link"))
+            .json(&serde_json::json!({
+                "app": "bugar",
+                "username": "faisal",
+                "password": "pass-faisal",
+                "device_label": "Laptop Faisal"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(link2["peer_count"], 2);
+        let dev2_id = link2["session"]["id"].as_str().unwrap().to_string();
+
+        let link_rina: serde_json::Value = client
+            .post(format!("{base}/api/v2/bridge/device/link"))
+            .json(&serde_json::json!({
+                "app": "bugar",
+                "username": "rina",
+                "password": "pass-rina",
+                "device_label": "HP Rina"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let rina_tok = link_rina["device_token"].as_str().unwrap().to_string();
+
+        let cross_revoke = client
+            .delete(format!("{base}/api/v2/bridge/device/sessions/{dev2_id}"))
+            .header("X-Device-Token", &rina_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cross_revoke.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let peer_revoke: serde_json::Value = client
+            .delete(format!("{base}/api/v2/bridge/device/sessions/{dev2_id}"))
+            .header("X-Device-Token", &dev1_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(peer_revoke["ok"], true);
+        assert_eq!(peer_revoke["peer_count"], 1);
+
+        // 5. Admin revokes dev1 -> status returns session: null, new draft confirm returns 401 NEEDS_APP_LOGIN
+        let admin_revoke: serde_json::Value = client
+            .delete(format!("{base}/api/v2/admin/bridge/devices/{dev1_id}"))
+            .header("X-Admin-Token", &admin_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(admin_revoke["ok"], true);
+        assert_eq!(admin_revoke["revoked"], true);
+
+        let after_status: serde_json::Value = client
+            .get(format!("{base}/api/v2/bridge/device/status"))
+            .header("X-Device-Token", &dev1_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(after_status["session"].is_null());
+
+        let drafts2 = bridge::parse_and_store_local_drafts_for_profile(
+            &hall_db,
+            "Lari 3 km 20 menit",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+        );
+        let confirm_after = client
+            .post(format!("{base}/api/v2/bridge/drafts/{}/confirm", drafts2[0].id))
+            .header("X-Device-Token", &dev1_tok)
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(confirm_after.status(), reqwest::StatusCode::UNAUTHORIZED);
     }
 }

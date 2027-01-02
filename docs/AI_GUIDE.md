@@ -163,25 +163,52 @@ Satu kolom chat di halaman **Home** memiliki 3 fungsi otomatis tanpa perlu mengg
 3. **Konsultasi Kesehatan Terjaga (Zero-ID + RAG FTS5):**
    Pertanyaan kesehatan diproses dengan sensor lokal PII (`[USER]`, `[TELP_1]`, `[EMAIL_1]`, `[ID_1]`, `[ALAMAT_1]`) sebelum dikirim keluar, disertai referensi kamus kesehatan SQLite FTS5, pencarian web ketat khusus 6 domain medis whitelist (`kemkes.go.id`, `who.int`, `cdc.gov`, `nhs.uk`, `mayoclinic.org`, `medlineplus.gov`), detektor tanda bahaya darurat (119 / IGD), dan disclaimer edukasi medis.
 
-## 7. Menghubungkan Bridge API v1 Bugar & DompetMungil (Multi-Profil Anti Salah Akun, v2.2.03)
+## 7. Menghubungkan Bridge Master Bugar & DompetMungil (1 Token per Aplikasi, v2.2.04)
 
-Mulai **v2.2.03**, Bumiayu Hall mendukung token **Bridge API v1 (`bhb_...`)** resmi dari **Bugar (`v0.1.7+`)** dan **DompetMungil (`V04.04.001+`)** dengan pemisahan profil agar beberapa akun dalam satu keluarga tidak saling tertimpa:
+Mulai **v2.2.04** (berpasangan dengan **Bugar `v0.1.9+`** dan **DompetMungil `V04.04.003+`**), Admin **tidak lagi perlu** membuat token Bridge terpisah untuk setiap akun keluarga. Cukup **1 Master Bridge Token** per aplikasi yang dibuat lewat CLI terminal server:
 
-1. **Buat Token Bridge di Aplikasi Target:**
-   - **Bugar**: buka menu **Pengaturan > Bridge API (Bumiayu Hall)**, buat token dengan scope `read` dan `write`, lalu salin nilai `bhb_...` (hanya ditampilkan sekali).
-   - **DompetMungil**: buka menu **Pengaturan > Bridge API (Bumiayu Hall)**, buat token dengan scope `read` dan `write`, lalu salin nilai `bhb_...` (hanya ditampilkan sekali).
-2. **Daftarkan Profil di Bumiayu Hall:**
-   - Buka **Pengaturan > Akses Administrator > Bridge & AI > Profil Bridge Multi-Akun (Anti Salah Akun)**.
-   - Isi **ID Profil** (mis. `faisal`), **Nama Profil**, **PIN Profil Opsional** (Argon2, disarankan bila perangkat dipakai bersama), tempel **Token Bridge Bugar** dan **Token Bridge DompetMungil** (tersimpan terenkripsi dengan `ChaCha20Poly1305` di `hall.db`, tidak pernah dikirim balik ke browser), lalu tekan **Simpan Profil**.
-   - Anda juga dapat mengisi **Label Akun** manual bila versi aplikasi target belum mengembalikan nama akun otomatis pada `/api/bridge/v1/health`.
-3. **Uji Koneksi & Pilih Dompet Default:**
-   - Tekan **Uji Bridge** pada kartu profil. Sistem memeriksa `GET /api/bridge/v1/health` beserta scope, serta mengambil daftar dompet dan kategori DompetMungil (bila memiliki scope `read`).
-   - Edit profil dan pilih **Dompet Default DompetMungil** bila ingin transaksi diarahkan ke dompet tertentu secara default.
-4. **Pilih Profil Aktif di Layar Chat AI:**
-   - Header **Asisten Bumiayu Hall** menampilkan dropdown **Profil Bridge Aktif** beserta tombol **Buka PIN** bila profil dikunci. Setiap draft yang dibuat mengunci `profile_id` dan menolak konfirmasi lintas profil (`HTTP 409`).
-   - Nama profil dan label akun juga otomatis disensor oleh **Zero-ID** menjadi `[USER]` sebelum pesan dikirim ke AI.
-   - Saat Anda menanyakan ringkasan kalori/latihan hari ini atau saldo/pengeluaran bulan ini, backend mengambil ringkasan **baca saja (Zero-ID)** dari `/api/bridge/v1/summary` bila token memiliki scope `read`.
-5. **Mode Cadangan (Legacy):**
-   - Jika profil belum memiliki token `bhb_...`, konfirmasi draft tetap berjalan dengan meminta PIN Bugar atau login DompetMungil sekali pakai (tidak disimpan di server).
+### Langkah 1: Siapkan Admin Aplikasi & Master Bridge Token di Terminal Server
+**Bugar (`v0.1.9+`):**
+```bash
+# Buat akun Admin Aplikasi mandiri (terpisah dari akun pribadi, tanpa hak root/server)
+bugar --setup-admin
+
+# Opsional: atur batas maksimal lencana Admin Aplikasi (default 3, khusus CLI)
+bugar --set-max-app-admins 3
+
+# Buat 1 Master Bridge Token (scope read, write, admin; hanya tampil sekali)
+bugar --bridge-master-create "Bumiayu Hall"
+```
+
+**DompetMungil (`V04.04.003+`):**
+```bash
+# Buat akun Admin Aplikasi mandiri (terpisah dari akun keuangan pribadi)
+dompetmungil -setup-admin
+
+# Opsional: atur batas maksimal lencana Admin Aplikasi (default 3, khusus CLI)
+dompetmungil -set-max-app-admins 3
+
+# Buat 1 Master Bridge Token (scope read, write, admin; hanya tampil sekali)
+dompetmungil -bridge-master-create "Bumiayu Hall"
+```
+
+### Langkah 2: Tempel Master Token di Bumiayu Hall Admin
+1. Buka **Bumiayu Hall > Pengaturan > Akses Administrator > Bridge & AI > Koneksi Bridge Master (1 Token per Aplikasi)**.
+2. Tempel token `bhb_...` masing-masing pada kolom **Bugar** dan **DompetMungil** (tersimpan terenkripsi `ChaCha20Poly1305` di `hall.db`).
+3. Tekan **Simpan Token**, lalu **Uji Koneksi** hingga status berubah menjadi **Terhubung** dan menampilkan jumlah akun terdaftar.
+
+### Langkah 3: Login Sekali per Perangkat di Chat AI (Lazy 1-Step Login)
+1. Saat pengguna membuka **Asisten Bumiayu Hall** sebelum login, header dan Kartu Verifikasi menampilkan peringatan jelas bahwa catatan **belum tersimpan ke database**.
+2. Ketika pengguna menekan **Konfirmasi & Simpan** (atau membalas `"ya simpan"` di chat), **Lazy 1-Step Login Modal** terbuka otomatis. Pengguna dapat memilih nama dari daftar akun terdaftar atau mengetik username manual, mengisi password, lalu menekan **Login & Simpan**.
+3. Perangkat otomatis ditautkan dengan token sesi `bhd_...` (disimpan sebagai hash SHA-256 selama 30 hari) dan catatan tertunda langsung dikirim ke akun tersebut. Pengguna yang belum punya akun dapat menekan tombol cepat **Buka Bugar (Daftar Akun)** atau **Buka DompetMungil (Daftar Akun)**.
+
+### Langkah 4: Multi-Perangkat & Pencabutan Sesi
+- Jika satu akun dipakai di lebih dari satu perangkat, header chat menampilkan badge **Aktif di N perangkat**.
+- Ketuk **Akun & Perangkat** untuk mengganti akun, memilih **Dompet Default Transaksi** DompetMungil, memutus tautan aplikasi, atau memutuskan perangkat lain milik akun yang sama secara mandiri.
+- Admin juga dapat memantau dan mencabut seluruh perangkat aktif dari **Pengaturan > Akses Administrator > Bridge & AI > Perangkat Tertaut**.
+- Token Master tidak dapat dibuat lewat Web UI maupun dicabut oleh akun biasa (hanya oleh Admin Aplikasi mandiri atau akun pribadi berlencana Admin).
+
+### Mode Cadangan (Legacy)
+- Apabila belum ada Master Bridge Token yang dipasang di `bridge_master_config`, Bumiayu Hall tetap mendukung alur lama (`bridge_profiles` atau PIN/login sekali pakai saat konfirmasi).
 
 Catatan keamanan biaya: **Hard Free-Only Lock (Rp0)** selalu aktif. Model berbayar ditolak di level konfigurasi, database SQLite, dan sebelum request dikirim. Jika seluruh model gratis habis kuota atau error, chat berhenti dengan pesan ramah tanpa biaya apa pun.
