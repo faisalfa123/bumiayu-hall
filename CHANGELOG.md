@@ -9,6 +9,7 @@
   - Pada mode `--update`, wizard Asisten AI kini dilewati secara default kecuali pengguna menambahkan flag baru `--reconfigure-ai`.
   - Sebelum memperbarui service, installer membaca pengaturan yang sudah ada dari `/etc/bumiayu-hall/hall.db` (`ai_settings`: `chat_ai_enabled`, `ai_engine_kind`, `ai_bind_mode`, `ai_bind_host`, `publish_domain`) dengan fallback `Environment=HOST=` dari `bumiayu-9router.service`, serta melewatkan `bumiayu-hall init-ai` agar mode Tailscale/LAN atau engine custom tidak tertimpa ke `local` (`127.0.0.1`).
   - Menambahkan pembersihan pengaman unit duplikat `bumiayu-9router-go.service` apabila berdampingan dengan `bumiayu-9router.service` (termasuk saat `--skip-9router` aktif) tanpa menghapus `/var/lib/9router`.
+  - Memperbaiki `install_cli_wrapper` dan pemasangan `bumiayu-hall-tui` di `deploy/install.sh` agar menghapus symlink lama atau putus (`[ -L ]`) dan menulis wrapper secara atomik lewat berkas sementara (`mv -f`), mencegah error `tee: ...: No such file or directory` maupun tertimpanya target symlink.
 - **Sinkronisasi Versi & `User-Agent` Dinamis (`VERSION`, `Cargo.toml`, `src/manager.rs`, `README.md`, `docs/ARCHITECTURE.md`)**:
   - Menaikkan versi ke `2.2.06` (`Cargo.toml` `2.2.6`), mengubah `User-Agent` di `src/manager.rs` agar otomatis mengikuti `env!("CARGO_PKG_VERSION")`, dan menyelaraskan dokumentasi instalasi serta versi terbaru di `README.md` dan `docs/ARCHITECTURE.md`.
 

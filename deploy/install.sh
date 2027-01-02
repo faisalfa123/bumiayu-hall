@@ -423,6 +423,7 @@ sudo mv /usr/local/bin/bumiayu-hall.tmp /usr/local/bin/bumiayu-hall
 sudo mkdir -p /etc/bumiayu-hall /opt/bumiayu-apps /etc/bumiayu-apps /var/lib/9router /var/lib/9routerx
 
 # Wrapper Terminal TUI sinkron dengan hall.db
+if [ -L /usr/local/bin/bumiayu-hall-tui ]; then sudo rm -f /usr/local/bin/bumiayu-hall-tui; fi
 sudo tee /usr/local/bin/bumiayu-hall-tui >/dev/null <<'EOF'
 #!/usr/bin/env bash
 exec /usr/local/bin/bumiayu-hall tui --db /etc/bumiayu-hall/hall.db "$@"
@@ -502,8 +503,13 @@ install_cli_wrapper() {
     return 0
   fi
   local wrapper_path="/usr/local/bin/${slug}"
+  local tmp_wrapper="${wrapper_path}.tmp.$$"
   local env_file="/etc/bumiayu-apps/${slug}.env"
-  if [ -e "$wrapper_path" ] && ! grep -q "# bumiayu-hall-cli-wrapper" "$wrapper_path" 2>/dev/null; then
+  sudo mkdir -p /usr/local/bin
+  if [ -L "$wrapper_path" ]; then
+    echo "  -> Menghapus symlink lama ${wrapper_path} sebelum memasang wrapper CLI..."
+    sudo rm -f "$wrapper_path"
+  elif [ -f "$wrapper_path" ] && ! grep -q "# bumiayu-hall-cli-wrapper" "$wrapper_path" 2>/dev/null; then
     if [ ! -e "${wrapper_path}.pre-hall.bak" ]; then
       sudo cp -p "$wrapper_path" "${wrapper_path}.pre-hall.bak"
       echo "  -> Cadangan binary lama disimpan ke ${wrapper_path}.pre-hall.bak"
@@ -511,7 +517,7 @@ install_cli_wrapper() {
   fi
 
   if [ "$slug" = "bugar" ]; then
-    sudo tee "$wrapper_path" >/dev/null <<EOF
+    sudo tee "$tmp_wrapper" >/dev/null <<EOF
 #!/usr/bin/env bash
 # bumiayu-hall-cli-wrapper
 set -a
@@ -528,7 +534,7 @@ fi
 exec "${bin_path}" "\$@"
 EOF
   elif [ "$slug" = "dompetmungil" ]; then
-    sudo tee "$wrapper_path" >/dev/null <<EOF
+    sudo tee "$tmp_wrapper" >/dev/null <<EOF
 #!/usr/bin/env bash
 # bumiayu-hall-cli-wrapper
 set -a
@@ -540,7 +546,7 @@ export DATA_DIR="\${DATA_DIR:-/var/lib/dompetmungil}"
 exec "${bin_path}" "\$@"
 EOF
   else
-    sudo tee "$wrapper_path" >/dev/null <<EOF
+    sudo tee "$tmp_wrapper" >/dev/null <<EOF
 #!/usr/bin/env bash
 # bumiayu-hall-cli-wrapper
 set -a
@@ -551,7 +557,9 @@ set +a
 exec "${bin_path}" "\$@"
 EOF
   fi
-  sudo chmod 755 "$wrapper_path"
+  sudo chmod 755 "$tmp_wrapper"
+  sudo mv -f "$tmp_wrapper" "$wrapper_path"
+  echo "  -> Wrapper CLI ${wrapper_path} siap digunakan."
 }
 
 if [ "$AI_ENABLED" -eq 1 ] && [ "$SKIP_9ROUTER" -eq 0 ]; then
