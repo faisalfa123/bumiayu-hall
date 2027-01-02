@@ -265,7 +265,7 @@
         "PORT": "{PORT}",
         "DATA_DIR": "/var/lib/9router"
       },
-      "legacy_units": ["bumiayu-9router.service", "9router-go.service"],
+      "legacy_units": ["bumiayu-9router.service", "bumiayu-9router-go.service", "9router-go.service"],
       "optional_deps": [],
       "embeddable": true
     }

@@ -22,6 +22,135 @@ const DATA_ROOT: &str = "/var/lib";
 const HDD_ROOT: &str = "/mnt/hdd1";
 const SYSTEMD_ROOT: &str = "/etc/systemd/system";
 const ALLOWED_DEPS: &[&str] = &["yt-dlp", "ffmpeg"];
+const BIN_ROOT: &str = "/usr/local/bin";
+const CLI_WRAPPER_MARKER: &str = "# bumiayu-hall-cli-wrapper";
+
+pub fn canonical_unit_name(slug: &str) -> String {
+    if slug == "9router-go" {
+        "bumiayu-9router.service".to_string()
+    } else {
+        format!("bumiayu-{}.service", slug)
+    }
+}
+
+pub fn render_cli_wrapper(
+    slug: &str,
+    bin_path: &str,
+    env_path: &str,
+    data_dir: &str,
+    hdd_dir: &str,
+) -> String {
+    let extra_exports = match slug {
+        "bugar" => format!(
+            "export BUGAR_DB_PATH=\"${{BUGAR_DB_PATH:-{}/bugar.db}}\"\nexport BUGAR_HDD_DIR=\"${{BUGAR_HDD_DIR:-{}}}\"\n",
+            data_dir, hdd_dir
+        ),
+        "dompetmungil" => format!("export DATA_DIR=\"${{DATA_DIR:-{}}}\"\n", data_dir),
+        _ => String::new(),
+    };
+    format!(
+        "#!/usr/bin/env bash\n{marker}\nset -a\nif [ -f \"{env_path}\" ]; then\n  . \"{env_path}\"\nfi\nset +a\n{extra_exports}exec \"{bin_path}\" \"$@\"\n",
+        marker = CLI_WRAPPER_MARKER,
+        env_path = env_path,
+        extra_exports = extra_exports,
+        bin_path = bin_path,
+    )
+}
+
+fn install_cli_wrapper(
+    slug: &str,
+    bin_path: &Path,
+    env_path: &str,
+    data_dir: &str,
+    hdd_dir: &str,
+) {
+    if slug.is_empty() || slug == "9router-go" {
+        return;
+    }
+    let _ = fs::create_dir_all(BIN_ROOT);
+    let wrapper_path = Path::new(BIN_ROOT).join(slug);
+    if let Ok(meta) = fs::symlink_metadata(&wrapper_path) {
+        let is_managed = !meta.file_type().is_symlink()
+            && fs::read_to_string(&wrapper_path)
+                .map(|c| c.contains(CLI_WRAPPER_MARKER))
+                .unwrap_or(false);
+        if !is_managed {
+            let bak_path = Path::new(BIN_ROOT).join(format!("{}.pre-hall.bak", slug));
+            if !bak_path.exists() && !meta.file_type().is_symlink() {
+                let _ = fs::copy(&wrapper_path, &bak_path);
+            }
+        }
+        if meta.file_type().is_symlink() {
+            let _ = fs::remove_file(&wrapper_path);
+        }
+    }
+    let content = render_cli_wrapper(slug, &bin_path.to_string_lossy(), env_path, data_dir, hdd_dir);
+    if fs::write(&wrapper_path, content).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&wrapper_path, fs::Permissions::from_mode(0o755));
+        }
+    }
+}
+
+fn remove_managed_cli_wrapper(slug: &str) {
+    if slug.is_empty() || slug == "9router-go" {
+        return;
+    }
+    let wrapper_path = Path::new(BIN_ROOT).join(slug);
+    if let Ok(meta) = fs::symlink_metadata(&wrapper_path) {
+        if meta.is_file() && !meta.file_type().is_symlink() {
+            let is_managed = fs::read_to_string(&wrapper_path)
+                .map(|c| c.contains(CLI_WRAPPER_MARKER))
+                .unwrap_or(false);
+            if is_managed {
+                let _ = fs::remove_file(&wrapper_path);
+            }
+        }
+    }
+}
+
+fn sync_9router_go_binary(bin_path: &Path) {
+    let stale_unit_name = "bumiayu-9router-go.service";
+    let stale_unit_path = Path::new(SYSTEMD_ROOT).join(stale_unit_name);
+    if stale_unit_path.exists() {
+        let _ = Command::new("systemctl")
+            .args(["stop", stale_unit_name])
+            .output();
+        let _ = Command::new("systemctl")
+            .args(["disable", stale_unit_name])
+            .output();
+        let _ = fs::remove_file(&stale_unit_path);
+        let _ = Command::new("systemctl").arg("daemon-reload").output();
+    }
+
+    let _ = fs::create_dir_all(BIN_ROOT);
+    let target = Path::new(BIN_ROOT).join("9router-go");
+    if let Ok(meta) = fs::symlink_metadata(&target) {
+        if !meta.file_type().is_symlink() {
+            let bak_path = Path::new(BIN_ROOT).join("9router-go.pre-hall.bak");
+            if !bak_path.exists() {
+                let _ = fs::copy(&target, &bak_path);
+            }
+        }
+        let _ = fs::remove_file(&target);
+    }
+
+    #[cfg(unix)]
+    {
+        if std::os::unix::fs::symlink(bin_path, &target).is_err() {
+            if fs::copy(bin_path, &target).is_ok() {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = fs::copy(bin_path, &target);
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ManagerEnvironment {
@@ -246,7 +375,12 @@ pub fn detect_app_state(app: &CatalogAppDef, env: &ManagerEnvironment) -> Detect
     }
 
     if env.has_systemd {
-        let mut candidates = vec![format!("bumiayu-{}.service", app.slug)];
+        let canonical_unit = canonical_unit_name(&app.slug);
+        let mut candidates = vec![canonical_unit.clone()];
+        let hall_unit = format!("bumiayu-{}.service", app.slug);
+        if !candidates.contains(&hall_unit) {
+            candidates.push(hall_unit);
+        }
         for u in &app.legacy_units {
             if !candidates.contains(u) {
                 candidates.push(u.clone());
@@ -268,7 +402,7 @@ pub fn detect_app_state(app: &CatalogAppDef, env: &ManagerEnvironment) -> Detect
                         .and_then(|s| parse_port_from_text(&s))
                 });
                 let running = unit_is_active(&unit);
-                let is_legacy = unit != format!("bumiayu-{}.service", app.slug);
+                let is_legacy = unit != canonical_unit;
                 return DetectedAppState {
                     installed: true,
                     running,
@@ -847,7 +981,7 @@ pub async fn run_install_or_update_job(state: AppState, slug: String, is_update:
     let data_dir = format!("{}/{}", DATA_ROOT, clean_slug);
     let hdd_dir = format!("{}/{}", HDD_ROOT, clean_slug);
     let env_path = format!("{}/{}.env", ENV_ROOT, clean_slug);
-    let unit_name = format!("bumiayu-{}.service", clean_slug);
+    let unit_name = canonical_unit_name(&clean_slug);
     let unit_path = Path::new(SYSTEMD_ROOT).join(&unit_name);
 
     if let Err(e) = fs::create_dir_all(&app_dir) {
@@ -883,7 +1017,7 @@ pub async fn run_install_or_update_job(state: AppState, slug: String, is_update:
 
     let dl_client = Client::builder()
         .timeout(Duration::from_secs(180))
-        .user_agent("bumiayu-hall/2.2.01")
+        .user_agent("bumiayu-hall/2.2.05")
         .build()
         .unwrap_or_else(|_| Client::new());
 
@@ -995,6 +1129,15 @@ pub async fn run_install_or_update_job(state: AppState, slug: String, is_update:
     let prev_unit = existing_state.unit_name.clone();
     if let Some(ref old_u) = prev_unit {
         let _ = Command::new("systemctl").args(["stop", old_u]).output();
+    }
+    if clean_slug == "9router-go"
+        && Path::new(SYSTEMD_ROOT)
+            .join("bumiayu-9router-go.service")
+            .exists()
+    {
+        let _ = Command::new("systemctl")
+            .args(["stop", "bumiayu-9router-go.service"])
+            .output();
     }
     let _ = Command::new("systemctl").args(["stop", &unit_name]).output();
 
@@ -1182,14 +1325,20 @@ pub async fn run_install_or_update_job(state: AppState, slug: String, is_update:
         port: target_port,
         unit_name: unit_name.clone(),
         binary_path: bin_path.to_string_lossy().to_string(),
-        data_dir,
-        hdd_dir: Some(active_hdd_dir),
+        data_dir: data_dir.clone(),
+        hdd_dir: Some(active_hdd_dir.clone()),
         sha256: sha256_hex,
         installed_at: now_unix(),
         legacy_detected: false,
     };
     if let Ok(json) = serde_json::to_string_pretty(&meta) {
         let _ = fs::write(app_dir.join("metadata.json"), json);
+    }
+
+    if clean_slug == "9router-go" {
+        sync_9router_go_binary(&bin_path);
+    } else {
+        install_cli_wrapper(&clean_slug, &bin_path, &env_path, &data_dir, &active_hdd_dir);
     }
 
     state
@@ -1318,16 +1467,17 @@ pub async fn control_app_service(
         let det = detect_app_state(def, &state.manager_env);
         det.unit_name
     } else {
+        let canonical = canonical_unit_name(&clean_slug);
         let hall_unit = format!("bumiayu-{}.service", clean_slug);
-        if Path::new(SYSTEMD_ROOT).join(&hall_unit).exists() {
+        let legacy_unit = format!("{}.service", clean_slug);
+        if Path::new(SYSTEMD_ROOT).join(&canonical).exists() {
+            Some(canonical)
+        } else if Path::new(SYSTEMD_ROOT).join(&hall_unit).exists() {
             Some(hall_unit)
+        } else if Path::new(SYSTEMD_ROOT).join(&legacy_unit).exists() {
+            Some(legacy_unit)
         } else {
-            let legacy_unit = format!("{}.service", clean_slug);
-            if Path::new(SYSTEMD_ROOT).join(&legacy_unit).exists() {
-                Some(legacy_unit)
-            } else {
-                None
-            }
+            None
         }
     };
 
@@ -1398,7 +1548,11 @@ pub async fn uninstall_app(
 
     let catalog = state.current_catalog().await;
     let app_def = catalog.iter().find(|a| a.slug == clean_slug);
-    let mut units_to_remove = vec![format!("bumiayu-{}.service", clean_slug)];
+    let mut units_to_remove = vec![canonical_unit_name(&clean_slug)];
+    let hall_unit = format!("bumiayu-{}.service", clean_slug);
+    if !units_to_remove.contains(&hall_unit) {
+        units_to_remove.push(hall_unit);
+    }
     if let Some(def) = app_def {
         for u in &def.legacy_units {
             if !units_to_remove.contains(u) {
@@ -1421,6 +1575,7 @@ pub async fn uninstall_app(
     if app_dir.exists() {
         let _ = fs::remove_dir_all(&app_dir);
     }
+    remove_managed_cli_wrapper(&clean_slug);
 
     let cfg_snapshot = {
         let mut cfg = state.config.write().await;
@@ -1765,5 +1920,42 @@ mod tests {
             .unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"hello-binary-content");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_canonical_unit_name_and_cli_wrapper_rendering() {
+        assert_eq!(canonical_unit_name("9router-go"), "bumiayu-9router.service");
+        assert_eq!(canonical_unit_name("bugar"), "bumiayu-bugar.service");
+        assert_eq!(
+            canonical_unit_name("dompetmungil"),
+            "bumiayu-dompetmungil.service"
+        );
+
+        let bugar_wrapper = render_cli_wrapper(
+            "bugar",
+            "/opt/bumiayu-apps/bugar/bugar",
+            "/etc/bumiayu-apps/bugar.env",
+            "/var/lib/bugar",
+            "/mnt/hdd1/bugar",
+        );
+        assert!(bugar_wrapper.contains("# bumiayu-hall-cli-wrapper"));
+        assert!(bugar_wrapper.contains("/etc/bumiayu-apps/bugar.env"));
+        assert!(bugar_wrapper.contains("BUGAR_DB_PATH"));
+        assert!(bugar_wrapper.contains("/var/lib/bugar/bugar.db"));
+        assert!(bugar_wrapper.contains("BUGAR_HDD_DIR"));
+        assert!(bugar_wrapper.contains("/mnt/hdd1/bugar"));
+        assert!(bugar_wrapper.contains("exec \"/opt/bumiayu-apps/bugar/bugar\" \"$@\""));
+
+        let dm_wrapper = render_cli_wrapper(
+            "dompetmungil",
+            "/opt/bumiayu-apps/dompetmungil/dompetmungil",
+            "/etc/bumiayu-apps/dompetmungil.env",
+            "/var/lib/dompetmungil",
+            "/mnt/hdd1/dompetmungil",
+        );
+        assert!(dm_wrapper.contains("# bumiayu-hall-cli-wrapper"));
+        assert!(dm_wrapper.contains("DATA_DIR"));
+        assert!(dm_wrapper.contains("/var/lib/dompetmungil"));
+        assert!(dm_wrapper.contains("exec \"/opt/bumiayu-apps/dompetmungil/dompetmungil\" \"$@\""));
     }
 }

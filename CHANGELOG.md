@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.2.05] - 2027-01-02
+### Fixed & Improved
+- **Hapus Duplikasi Instalasi `9router-go` (`deploy/install.sh`, `catalog.json`, `src/manager.rs`)**:
+  - Menghapus `9router-go` dari checklist `[4/4]` aplikasi katalog pada `deploy/install.sh` (ARM64 whiptail, non-ARM64 whiptail, menu teks, dan `case` install) sehingga `9router-go` hanya dikelola satu kali melalui tahap Asisten AI `[1b/4]`. Menu `[4/4]` kini menampilkan 10 aplikasi katalog opsional.
+  - Menetapkan `bumiayu-9router.service` sebagai unit kanonis `9router-go` lewat `canonical_unit_name` di `src/manager.rs` (digunakan pada deteksi status, install/update, kontrol service, dan uninstall) serta menambahkan `bumiayu-9router-go.service` ke `legacy_units` di `catalog.json`.
+  - Otomatis menghentikan, menonaktifkan, dan menghapus unit duplikat `bumiayu-9router-go.service` saat installer maupun Web UI memperbarui `9router-go`, sambil tetap menjaga seluruh data `/var/lib/9router` dan menyinkronkan symlink `/usr/local/bin/9router-go`.
+- **Wrapper CLI Otomatis `/usr/local/bin/<slug>` (`deploy/install.sh`, `src/manager.rs`)**:
+  - Menambahkan `install_cli_wrapper` pada `deploy/install.sh` dan `render_cli_wrapper` / `install_cli_wrapper` pada `src/manager.rs` yang memasang wrapper `0755` bertanda `# bumiayu-hall-cli-wrapper` untuk setiap aplikasi terkelola (selain `9router-go`) di `/usr/local/bin/<slug>`.
+  - Wrapper memuat `/etc/bumiayu-apps/<slug>.env` jika ada, menyetel default `BUGAR_DB_PATH` dan `BUGAR_HDD_DIR` untuk `bugar`, serta `DATA_DIR` untuk `dompetmungil`, sehingga perintah CLI dapat langsung dijalankan dari terminal SSH tanpa path penuh `/opt/bumiayu-apps/...`.
+  - Menyimpan cadangan `<slug>.pre-hall.bak` bila sebelumnya ada binary non-wrapper di `/usr/local/bin/<slug>`, dan hanya menghapus wrapper pada `uninstall_app` bila memiliki penanda `# bumiayu-hall-cli-wrapper`.
+  - Menjalankan penyegaran wrapper pada mode `--update --skip-apps` untuk seluruh aplikasi yang sudah terpasang di `/opt/bumiayu-apps/*`.
+- **Sinkronisasi Versi & Panduan CLI (`VERSION`, `Cargo.toml`, `AdminAiSettings.tsx`, `README.md`, `docs/ARCHITECTURE.md`, `docs/AI_GUIDE.md`)**:
+  - Menaikkan versi ke `2.2.05` (`Cargo.toml` `2.2.5`), mengganti string versi hardcoded `2.2.01` di `deploy/install.sh` dengan `HALL_VERSION="2.2.05"`, serta memperbarui `User-Agent` `src/manager.rs` menjadi `bumiayu-hall/2.2.05`.
+  - Memperbarui petunjuk CLI di kartu **Koneksi Bridge Master** (`AdminAiSettings.tsx`) dan `docs/AI_GUIDE.md` agar menyertakan `sudo` serta pengingat pembaruan **Bugar (`v0.1.9+`)** dan **DompetMungil (`V04.04.003+`)** lewat tab **Katalog**.
+  - Menambahkan unit test `test_canonical_unit_name_and_cli_wrapper_rendering` di `src/manager.rs`.
+
 ## [2.2.04] - 2027-01-02
 ### Added & Changed
 - **Arsitektur Master Bridge Token (1 Token per Aplikasi) & Sesi Perangkat (`src/db.rs`, `src/bridge.rs`, `src/v2_api.rs`, `src/main.rs`)**:

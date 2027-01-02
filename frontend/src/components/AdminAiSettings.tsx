@@ -1531,7 +1531,7 @@ export function AdminAiSettings({
                   <span>Koneksi Bridge Master (1 Token per Aplikasi)</span>
                 </h4>
                 <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                  Admin cukup memasukkan 1 Token Master (<code className="font-mono">scope: read, write, admin</code>) per aplikasi yang dibuat lewat CLI terminal. Pengguna biasa cukup login sekali per perangkat di Chat AI.
+                  Admin cukup memasukkan 1 Token Master (<code className="font-mono">scope: read, write, admin</code>) per aplikasi yang dibuat lewat CLI terminal. Pengguna biasa cukup login sekali per perangkat di Chat AI. Pastikan <strong>Bugar (v0.1.9+)</strong> dan <strong>DompetMungil (V04.04.003+)</strong> sudah diperbarui lewat tab <strong>Katalog</strong> agar wrapper CLI dan flag terbaru terpasang.
                 </p>
               </div>
               <span className="inline-flex items-center gap-1 px-sm py-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-telemetry-mono-sm text-light-primary dark:text-dark-primary">
@@ -1555,8 +1555,8 @@ export function AdminAiSettings({
                   const appName = slug === 'bugar' ? 'Bugar' : 'DompetMungil';
                   const cliSetup =
                     slug === 'bugar'
-                      ? 'bugar --setup-admin && bugar --bridge-master-create "Bumiayu Hall"'
-                      : 'dompetmungil -setup-admin && dompetmungil -bridge-master-create "Bumiayu Hall"';
+                      ? 'sudo bugar --setup-admin && sudo bugar --bridge-master-create "Bumiayu Hall"'
+                      : 'sudo dompetmungil -setup-admin && sudo dompetmungil -bridge-master-create "Bumiayu Hall"';
                   const tokenSet = Boolean(cfg?.token_set);
                   const verified = tokenSet && (cfg?.last_verified_at || 0) > 0 && !cfg?.last_error;
                   const statusText = !tokenSet

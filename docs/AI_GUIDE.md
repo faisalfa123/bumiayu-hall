@@ -168,28 +168,36 @@ Satu kolom chat di halaman **Home** memiliki 3 fungsi otomatis tanpa perlu mengg
 Mulai **v2.2.04** (berpasangan dengan **Bugar `v0.1.9+`** dan **DompetMungil `V04.04.003+`**), Admin **tidak lagi perlu** membuat token Bridge terpisah untuk setiap akun keluarga. Cukup **1 Master Bridge Token** per aplikasi yang dibuat lewat CLI terminal server:
 
 ### Langkah 1: Siapkan Admin Aplikasi & Master Bridge Token di Terminal Server
+Pastikan **Bugar (`v0.1.9+`)** dan **DompetMungil (`V04.04.003+`)** sudah diperbarui melalui tab **Katalog** Bumiayu Hall terlebih dahulu (sekaligus memasang wrapper CLI `/usr/local/bin/bugar` dan `/usr/local/bin/dompetmungil` pada v2.2.05+).
+
 **Bugar (`v0.1.9+`):**
 ```bash
 # Buat akun Admin Aplikasi mandiri (terpisah dari akun pribadi, tanpa hak root/server)
-bugar --setup-admin
+sudo bugar --setup-admin
 
 # Opsional: atur batas maksimal lencana Admin Aplikasi (default 3, khusus CLI)
-bugar --set-max-app-admins 3
+sudo bugar --set-max-app-admins 3
 
 # Buat 1 Master Bridge Token (scope read, write, admin; hanya tampil sekali)
-bugar --bridge-master-create "Bumiayu Hall"
+sudo bugar --bridge-master-create "Bumiayu Hall"
 ```
 
 **DompetMungil (`V04.04.003+`):**
 ```bash
 # Buat akun Admin Aplikasi mandiri (terpisah dari akun keuangan pribadi)
-dompetmungil -setup-admin
+sudo dompetmungil -setup-admin
 
 # Opsional: atur batas maksimal lencana Admin Aplikasi (default 3, khusus CLI)
-dompetmungil -set-max-app-admins 3
+sudo dompetmungil -set-max-app-admins 3
 
 # Buat 1 Master Bridge Token (scope read, write, admin; hanya tampil sekali)
-dompetmungil -bridge-master-create "Bumiayu Hall"
+sudo dompetmungil -bridge-master-create "Bumiayu Hall"
+```
+
+Jika wrapper `/usr/local/bin/<slug>` belum tersedia atau tertimpa binary lama, panggil binary langsung beserta direktori datanya:
+```bash
+sudo BUGAR_DB_PATH=/var/lib/bugar/bugar.db BUGAR_HDD_DIR=/mnt/hdd1/bugar /opt/bumiayu-apps/bugar/bugar --setup-admin
+sudo DATA_DIR=/var/lib/dompetmungil /opt/bumiayu-apps/dompetmungil/dompetmungil -setup-admin
 ```
 
 ### Langkah 2: Tempel Master Token di Bumiayu Hall Admin

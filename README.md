@@ -6,6 +6,17 @@ Bumiayu Hall tidak membundel binary aplikasi lain ke dalam dirinya. **11 aplikas
 
 Untuk panduan lengkap setup, arti status koneksi, dan troubleshooting Asisten Chat AI (`9router-go` maupun alternatif gratis), baca [docs/AI_GUIDE.md](docs/AI_GUIDE.md). Untuk detail diagram sistem, flowchart instalasi/rollback, struktur direktori, dan kontrak API, baca [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Untuk standar visual, warna, dan aksesibilitas, baca [DESIGN.md](DESIGN.md).
 
+## Pembaruan v2.2.05 (Konsolidasi `9router-go` & Wrapper CLI Aplikasi)
+
+- **Tidak Ada Lagi Instalasi Ganda `9router-go` (`deploy/install.sh`, `catalog.json`, `src/manager.rs`)**:
+  - `9router-go` dihapus dari daftar checklist `[4/4]` installer (kini 10 aplikasi katalog opsional) dan hanya dipasang satu kali pada tahap Asisten AI `[1b/4]` dengan unit kanonis `bumiayu-9router.service` (`DATA_DIR=/var/lib/9router`).
+  - Unit duplikat lama `bumiayu-9router-go.service` otomatis dihentikan, dinonaktifkan, dan dihapus saat menjalankan installer maupun pembaruan katalog tanpa menghapus data `/var/lib/9router`.
+- **Wrapper CLI `/usr/local/bin/<slug>` (`deploy/install.sh`, `src/manager.rs`)**:
+  - Setiap aplikasi terkelola (termasuk `bugar` dan `dompetmungil`) otomatis mendapat wrapper di `/usr/local/bin/<slug>` yang memuat env dari `/etc/bumiayu-apps/<slug>.env` dan default path data (`BUGAR_DB_PATH`, `BUGAR_HDD_DIR`, `DATA_DIR`).
+  - Binary lama non-wrapper di `/usr/local/bin/<slug>` otomatis dicadangkan ke `<slug>.pre-hall.bak`. Mode `--update --skip-apps` ikut menyegarkan seluruh wrapper untuk aplikasi di `/opt/bumiayu-apps/*`.
+- **Petunjuk CLI & Syarat Versi (`AdminAiSettings.tsx`, `docs/AI_GUIDE.md`)**:
+  - Perintah setup Master Bridge di Web UI dan panduan memakai `sudo`, dengan pengingat untuk memperbarui **Bugar (`v0.1.9+`)** dan **DompetMungil (`V04.04.003+`)** melalui tab **Katalog** terlebih dahulu.
+
 ## Pembaruan v2.2.04 (Master Bridge Token, Lazy 1-Step Login & Multi-Perangkat)
 
 - **1 Master Bridge Token per Aplikasi (Pasangan `Bugar v0.1.9` & `DompetMungil V04.04.003`)**:

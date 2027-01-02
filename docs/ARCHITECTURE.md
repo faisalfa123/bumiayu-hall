@@ -64,6 +64,15 @@ Binary utama tetap di bawah batas **50 MB** (profil rilis ramping dengan `lto = 
   - Bila Master Token aktif untuk aplikasi target, `confirm_draft_with_master` mewajibkan `device_session` tertaut ke akun aplikasi tersebut. Bila belum login, backend mengembalikan `HTTP 401 NEEDS_APP_LOGIN` (`needs_app_login: true`, `login_app`) sementara draft tetap `PENDING`.
   - Saat pengguna berhasil login melalui **Lazy 1-Step Login Modal**, frontend menyimpan token `bhd_...` dan langsung mengirim ulang konfirmasi `pendingLoginConfirm` dengan header `X-Device-Token`. Backend lalu meneruskan `X-Bridge-Token` (Master), `X-Bridge-Account-Id`, dan `Idempotency-Key: hall-draft-<id>` ke Bugar (`v0.1.9+`) atau DompetMungil (`V04.04.003+`).
 
+## 0.5. Konsolidasi `9router-go` & Wrapper CLI Aplikasi (v2.2.05)
+
+- **Satu Unit Kanonis `bumiayu-9router.service` (`src/manager.rs`, `catalog.json`, `deploy/install.sh`)**:
+  - Installer memisahkan `9router-go` ke tahap Asisten AI `[1b/4]` saja dan menghapus entri ganda dari menu `[4/4]` aplikasi katalog (kini 10 aplikasi opsional).
+  - `canonical_unit_name("9router-go")` mengembalikan `bumiayu-9router.service` agar konsisten dengan `deps.rs`, `tui.rs`, dan `deploy/install.sh`. Unit duplikat `bumiayu-9router-go.service` didaftarkan pada `legacy_units` di `catalog.json`, dihentikan, dinonaktifkan, dan dihapus otomatis saat update tanpa menyentuh `/var/lib/9router`, sementara `/usr/local/bin/9router-go` disinkronkan sebagai symlink ke binary di `/opt/bumiayu-apps/9router-go/9router-go`.
+- **Wrapper CLI `/usr/local/bin/<slug>` (`src/manager.rs`, `deploy/install.sh`)**:
+  - Setiap aplikasi terkelola selain `9router-go` mendapat skrip wrapper executable (`0755`) bertanda `# bumiayu-hall-cli-wrapper` yang memuat `/etc/bumiayu-apps/<slug>.env` dan default path data (`BUGAR_DB_PATH`/`BUGAR_HDD_DIR` untuk `bugar`, `DATA_DIR` untuk `dompetmungil`) lalu menjalankan `exec /opt/bumiayu-apps/<slug>/<slug> "$@"`.
+  - File atau binary lama non-wrapper di `/usr/local/bin/<slug>` dicadangkan ke `/usr/local/bin/<slug>.pre-hall.bak` sebelum diganti. Pada proses `uninstall_app`, wrapper hanya dihapus bila memuat penanda `# bumiayu-hall-cli-wrapper`.
+
 ## 1. Skema Arsitektur Sistem
 
 ```mermaid

@@ -192,7 +192,7 @@ dependencies = [
 
 [[package]]
 name = "bumiayu-hall"
-version = "2.2.4"
+version = "2.2.5"
 dependencies = [
  "argon2",
  "axum",

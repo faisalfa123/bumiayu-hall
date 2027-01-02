@@ -1,6 +1,6 @@
 [package]
 name = "bumiayu-hall"
-version = "2.2.4"
+version = "2.2.5"
 edition = "2021"
 description = "Lightweight control plane, standalone app manager, keep-alive workspace launcher, and guarded AI assistant for ARM64 & cross-platform"
 

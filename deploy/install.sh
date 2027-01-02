@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+HALL_VERSION="2.2.05"
 SKIP_APPS=0
 SKIP_9ROUTER=0
 NON_INTERACTIVE=0
@@ -118,7 +119,7 @@ case "$ARCH_RAW" in
 esac
 
 echo "============================================================"
-echo "  Bumiayu Hall v2.2.01 : Smart Installer & Updater (apt)"
+echo "  Bumiayu Hall v${HALL_VERSION} : Smart Installer & Updater (apt)"
 echo "============================================================"
 echo "Arsitektur terdeteksi: $HOST_ARCH"
 if [ "$DRY_RUN" -eq 1 ]; then
@@ -247,7 +248,13 @@ check_pkg_line "unzip" "Ekstraktor arsip aplikasi (.zip)" "0.3" "unzip" || true
 
 if [ "$AI_ENABLED" -eq 1 ] && [ "$SKIP_9ROUTER" -eq 0 ]; then
   if [ "$AI_ENGINE" = "9router_go" ]; then
-    if [ -x /usr/local/bin/9router-go ] || command -v 9router-go >/dev/null 2>&1; then
+    if [ -f /etc/systemd/system/bumiayu-9router-go.service ]; then
+      echo "  [PERLU RAPI] 9router-go  (ditemukan unit duplikat bumiayu-9router-go.service, akan disatukan ke bumiayu-9router.service)"
+      MISSING_ROUTER=1
+      if [ ! -x /usr/local/bin/9router-go ] && ! command -v 9router-go >/dev/null 2>&1; then
+        TOTAL_MB=$(add_mb "$TOTAL_MB" "$ROUTER_MB")
+      fi
+    elif [ -x /usr/local/bin/9router-go ] || command -v 9router-go >/dev/null 2>&1; then
       echo "  [TERPASANG] 9router-go  (Router AI lokal port 20130, ~42 MB RAM)"
     else
       echo "  [KURANG]    9router-go  ~${ROUTER_MB} MB  (Router AI lokal Go, port 20130)"
@@ -270,7 +277,7 @@ check_pkg_line "cloudflared" "Tunnel domain Publish (opsional)" "32.0" "cloudfla
 
 echo ""
 echo "Ringkasan rencana:"
-echo "  - Biner utama Bumiayu Hall v2.2.01 (${BIN_NAME}, batas < 50 MB)"
+echo "  - Biner utama Bumiayu Hall v${HALL_VERSION} (${BIN_NAME}, batas < 50 MB)"
 echo "  - Wrapper TUI SSH: /usr/local/bin/bumiayu-hall-tui"
 echo "  - Chat AI: $([ "$AI_ENABLED" -eq 1 ] && echo "AKTIF" || echo "NONAKTIF") | Engine: ${AI_ENGINE} | Mode Akses: ${BIND_MODE} (${BIND_HOST})"
 if [ -n "$PUBLISH_DOMAIN" ]; then
@@ -387,15 +394,84 @@ ProtectSystem=full
 [Install]
 WantedBy=multi-user.target
 EOF
+  if [ "$unit_name" = "bumiayu-9router.service" ] && [ -f /etc/systemd/system/bumiayu-9router-go.service ]; then
+    echo "  -> Membersihkan unit duplikat bumiayu-9router-go.service (data /var/lib/9router tetap aman)..."
+    sudo systemctl stop bumiayu-9router-go.service 2>/dev/null || true
+    sudo systemctl disable bumiayu-9router-go.service 2>/dev/null || true
+    sudo rm -f /etc/systemd/system/bumiayu-9router-go.service
+  fi
+
   sudo systemctl daemon-reload
   sudo systemctl enable --now "$unit_name" || true
 }
 
+install_cli_wrapper() {
+  local slug="$1"
+  if [ "$slug" = "9router-go" ] || [ -z "$slug" ]; then
+    return 0
+  fi
+  local bin_path="/opt/bumiayu-apps/${slug}/${slug}"
+  if [ ! -x "$bin_path" ]; then
+    return 0
+  fi
+  local wrapper_path="/usr/local/bin/${slug}"
+  local env_file="/etc/bumiayu-apps/${slug}.env"
+  if [ -e "$wrapper_path" ] && ! grep -q "# bumiayu-hall-cli-wrapper" "$wrapper_path" 2>/dev/null; then
+    if [ ! -e "${wrapper_path}.pre-hall.bak" ]; then
+      sudo cp -p "$wrapper_path" "${wrapper_path}.pre-hall.bak"
+      echo "  -> Cadangan binary lama disimpan ke ${wrapper_path}.pre-hall.bak"
+    fi
+  fi
+
+  if [ "$slug" = "bugar" ]; then
+    sudo tee "$wrapper_path" >/dev/null <<EOF
+#!/usr/bin/env bash
+# bumiayu-hall-cli-wrapper
+set -a
+if [ -f "${env_file}" ]; then
+  . "${env_file}"
+fi
+set +a
+export BUGAR_DB_PATH="\${BUGAR_DB_PATH:-/var/lib/bugar/bugar.db}"
+if [ -d /mnt/hdd1/bugar ]; then
+  export BUGAR_HDD_DIR="\${BUGAR_HDD_DIR:-/mnt/hdd1/bugar}"
+else
+  export BUGAR_HDD_DIR="\${BUGAR_HDD_DIR:-/var/lib/bugar/media}"
+fi
+exec "${bin_path}" "\$@"
+EOF
+  elif [ "$slug" = "dompetmungil" ]; then
+    sudo tee "$wrapper_path" >/dev/null <<EOF
+#!/usr/bin/env bash
+# bumiayu-hall-cli-wrapper
+set -a
+if [ -f "${env_file}" ]; then
+  . "${env_file}"
+fi
+set +a
+export DATA_DIR="\${DATA_DIR:-/var/lib/dompetmungil}"
+exec "${bin_path}" "\$@"
+EOF
+  else
+    sudo tee "$wrapper_path" >/dev/null <<EOF
+#!/usr/bin/env bash
+# bumiayu-hall-cli-wrapper
+set -a
+if [ -f "${env_file}" ]; then
+  . "${env_file}"
+fi
+set +a
+exec "${bin_path}" "\$@"
+EOF
+  fi
+  sudo chmod 755 "$wrapper_path"
+}
+
 if [ "$AI_ENABLED" -eq 1 ] && [ "$SKIP_9ROUTER" -eq 0 ]; then
   if [ "$AI_ENGINE" = "9router_go" ] && { [ "$MISSING_ROUTER" -eq 1 ] || [ "$UPDATE_MODE" -eq 1 ]; }; then
-    install_go_router_unit "luqman-v1/9router-go" "$ROUTER_ASSET" "/usr/local/bin/9router-go" "/var/lib/9router" "bumiayu-9router.service" "20130" "9router-go Local AI Gateway (dikelola Bumiayu Hall v2.2.01)"
+    install_go_router_unit "luqman-v1/9router-go" "$ROUTER_ASSET" "/usr/local/bin/9router-go" "/var/lib/9router" "bumiayu-9router.service" "20130" "9router-go Local AI Gateway (dikelola Bumiayu Hall v${HALL_VERSION})"
   elif [ "$AI_ENGINE" = "9routerx" ] && { [ "$MISSING_ROUTERX" -eq 1 ] || [ "$UPDATE_MODE" -eq 1 ]; }; then
-    install_go_router_unit "yanstd888/9routerx" "$ROUTERX_ASSET" "/usr/local/bin/9routerx" "/var/lib/9routerx" "bumiayu-9routerx.service" "20128" "9routerx Local AI Gateway (dikelola Bumiayu Hall v2.2.01)"
+    install_go_router_unit "yanstd888/9routerx" "$ROUTERX_ASSET" "/usr/local/bin/9routerx" "/var/lib/9routerx" "bumiayu-9routerx.service" "20128" "9routerx Local AI Gateway (dikelola Bumiayu Hall v${HALL_VERSION})"
   fi
 fi
 
@@ -418,7 +494,7 @@ echo ""
 echo "[2/4] Konfigurasi Keamanan..."
 if [ ! -f /etc/bumiayu-hall/secrets.json ]; then
   if [ "$NON_INTERACTIVE" -eq 0 ] && command -v whiptail >/dev/null 2>&1 && [ -e /dev/tty ]; then
-    whiptail --title "Bumiayu Hall v2.2.01 Setup" --msgbox "Instalasi pertama terdeteksi.\n\nSandi default awal:\n- Admin: admin123\n- Root: root123\n\nSegera ubah sandi di tab Pengaturan -> Akses Administrator.\nUntuk TUI SSH jalankan: bumiayu-hall-tui" 13 66 < /dev/tty > /dev/tty 2>&1 || true
+    whiptail --title "Bumiayu Hall v${HALL_VERSION} Setup" --msgbox "Instalasi pertama terdeteksi.\n\nSandi default awal:\n- Admin: admin123\n- Root: root123\n\nSegera ubah sandi di tab Pengaturan -> Akses Administrator.\nUntuk TUI SSH jalankan: bumiayu-hall-tui" 13 66 < /dev/tty > /dev/tty 2>&1 || true
   else
     echo "  -> Instalasi pertama: Default Admin = admin123 | Root = root123"
     echo "  -> Ubah sandi kapan saja di Pengaturan Admin."
@@ -437,6 +513,17 @@ if sudo systemctl is-active --quiet bumiayu-hall; then
   echo "  -> Bumiayu Hall aktif di systemd."
 else
   echo "  -> Peringatan: Bumiayu Hall belum aktif. Periksa: sudo journalctl -u bumiayu-hall -e"
+fi
+
+# Refresh CLI wrappers for any already-installed catalog apps (works even with --update --skip-apps)
+if [ -d /opt/bumiayu-apps ]; then
+  for existing_dir in /opt/bumiayu-apps/*; do
+    [ -d "$existing_dir" ] || continue
+    existing_slug="$(basename "$existing_dir")"
+    if [ "$existing_slug" != "9router-go" ] && [ -x "${existing_dir}/${existing_slug}" ]; then
+      install_cli_wrapper "$existing_slug"
+    fi
+  done
 fi
 
 pick_free_port() {
@@ -478,9 +565,9 @@ install_catalog_app() {
   echo ">>> Memasang / Memperbarui ${name} (${repo})..."
 
   local api_json
-  api_json=$(curl -fsSL -H "User-Agent: bumiayu-hall-installer/2.2.01" "https://api.github.com/repos/${repo}/releases/latest" 2>/dev/null || true)
+  api_json=$(curl -fsSL -H "User-Agent: bumiayu-hall-installer/${HALL_VERSION}" "https://api.github.com/repos/${repo}/releases/latest" 2>/dev/null || true)
   if [ -z "$api_json" ]; then
-    api_json=$(curl -fsSL -H "User-Agent: bumiayu-hall-installer/2.2.01" "https://api.github.com/repos/${repo}/releases?per_page=1" 2>/dev/null || true)
+    api_json=$(curl -fsSL -H "User-Agent: bumiayu-hall-installer/${HALL_VERSION}" "https://api.github.com/repos/${repo}/releases?per_page=1" 2>/dev/null || true)
   fi
   if [ -z "$api_json" ]; then
     echo "  -> Gagal membaca rilis GitHub untuk ${name}, dilewati."
@@ -707,10 +794,11 @@ EOF
   "legacy_detected": false
 }
 EOF
+  install_cli_wrapper "$slug"
   echo "  -> ${name} (${clean_ver}) aktif pada port ${port}!"
 }
 
-echo "[4/4] Pilihan Aplikasi Katalog (11 Aplikasi Resmi, Opsional)..."
+echo "[4/4] Pilihan Aplikasi Katalog (10 Aplikasi Opsional; 9router-go dikelola di tahap Asisten AI di atas)..."
 if [ "$SKIP_APPS" -eq 1 ] || [ "$NON_INTERACTIVE" -eq 1 ]; then
   echo "  -> Dilewati (mode --skip-apps / --non-interactive)."
 elif [ ! -e /dev/tty ]; then
@@ -719,7 +807,7 @@ else
   SELECTED=""
   if command -v whiptail >/dev/null 2>&1; then
     if [ "$HOST_ARCH" = "linux-arm64" ]; then
-      SELECTED=$(whiptail --title "Katalog Bumiayu Hall v2.2.01" --checklist "Pilih aplikasi yang ingin dipasang/diperbarui (Spasi untuk memilih):" 20 76 11 \
+      SELECTED=$(whiptail --title "Katalog Bumiayu Hall v${HALL_VERSION}" --checklist "Pilih aplikasi yang ingin dipasang/diperbarui (Spasi untuk memilih):" 19 76 10 \
         "senandung" "Senandung (Musik PWA, port 8989)" OFF \
         "bugar" "Bugar (Kebugaran & Nutrisi, port 8080, ARM64)" OFF \
         "dompetmungil" "DompetMungil (Keuangan Keluarga, port 1100)" OFF \
@@ -730,10 +818,9 @@ else
         "beszel" "Beszel Hub (Monitoring Server, port 8090)" OFF \
         "gotify" "Gotify (Notifikasi Push, port 8086)" OFF \
         "fusion" "Fusion RSS (Pembaca Berita, port 8085)" OFF \
-        "9router-go" "9router-go (Gateway AI Go, port 20130)" OFF \
         3>&1 1>&2 2>&3 < /dev/tty || true)
     else
-      SELECTED=$(whiptail --title "Katalog Bumiayu Hall v2.2.01" --checklist "Pilih aplikasi (Bugar khusus ARM64):" 20 76 10 \
+      SELECTED=$(whiptail --title "Katalog Bumiayu Hall v${HALL_VERSION}" --checklist "Pilih aplikasi (Bugar khusus ARM64):" 19 76 9 \
         "senandung" "Senandung (Musik PWA, port 8989)" OFF \
         "dompetmungil" "DompetMungil (Keuangan Keluarga, port 1100)" OFF \
         "filebrowser" "FileBrowser (Manajer Berkas, port 8082)" OFF \
@@ -743,7 +830,6 @@ else
         "beszel" "Beszel Hub (Monitoring Server, port 8090)" OFF \
         "gotify" "Gotify (Notifikasi Push, port 8086)" OFF \
         "fusion" "Fusion RSS (Pembaca Berita, port 8085)" OFF \
-        "9router-go" "9router-go (Gateway AI Go, port 20130)" OFF \
         3>&1 1>&2 2>&3 < /dev/tty || true)
     fi
     SELECTED=$(echo "$SELECTED" | tr -d '"')
@@ -762,7 +848,6 @@ else
     echo "  8) Beszel Hub (Monitoring Server, port 8090)"
     echo "  9) Gotify (Notifikasi Push, port 8086)"
     echo " 10) Fusion RSS (Pembaca Berita, port 8085)"
-    echo " 11) 9router-go (Gateway AI Go, port 20130)"
     printf "Masukkan nomor dipisah spasi (contoh: 1 4 5), atau Enter untuk melewati: " > /dev/tty
     read -r choices < /dev/tty || choices=""
     for c in $choices; do
@@ -777,7 +862,6 @@ else
         8) SELECTED="$SELECTED beszel" ;;
         9) SELECTED="$SELECTED gotify" ;;
         10) SELECTED="$SELECTED fusion" ;;
-        11) SELECTED="$SELECTED 9router-go" ;;
       esac
     done
   fi
@@ -850,13 +934,6 @@ else
           install_catalog_app "fusion" "Fusion RSS" "0x2E/fusion" 8085 "fusion-linux-amd64" "" "checksums.txt" "" $'HOST={BIND_HOST}\nPORT={PORT}\nFUSION_DB_PATH={DATA_DIR}/fusion.db\nFUSION_PASSWORD=fusion' || true
         fi
         ;;
-      9router-go)
-        if [ "$HOST_ARCH" = "linux-arm64" ]; then
-          install_catalog_app "9router-go" "9router-go" "luqman-v1/9router-go" 20130 "9router-go-linux-arm64" "" "SHA256SUMS.txt" "" $'HOST={BIND_HOST}\nBIND_ADDR={BIND_HOST}\nPORT={PORT}\nDATA_DIR=/var/lib/9router' || true
-        else
-          install_catalog_app "9router-go" "9router-go" "luqman-v1/9router-go" 20130 "9router-go-linux-amd64" "" "SHA256SUMS.txt" "" $'HOST={BIND_HOST}\nBIND_ADDR={BIND_HOST}\nPORT={PORT}\nDATA_DIR=/var/lib/9router' || true
-        fi
-        ;;
     esac
   done
 
@@ -866,7 +943,7 @@ else
 fi
 
 echo ""
-echo "Selesai. Bumiayu Hall v2.2.01 berjalan di http://<IP-SERVER>:1001"
+echo "Selesai. Bumiayu Hall v${HALL_VERSION} berjalan di http://<IP-SERVER>:1001"
 if [ "$AI_ENABLED" -eq 1 ]; then
   ROUTER_PORT=20130
   if [ "$AI_ENGINE" = "9routerx" ]; then
