@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.2.06] - 2027-01-02
+### Fixed & Improved
+- **Perbaikan Hang `whiptail` pada `curl | sudo bash` (`deploy/install.sh`)**:
+  - Menambahkan deteksi TTY interaktif aman (`CAN_INTERACT` dan `PIPED_SUDO_TTY_DETACHED`). Saat skrip dijalankan lewat pipe ke `sudo bash` (Debian 12 / DietPi dengan `Defaults use_pty`), `sudo` memutus input keyboard `/dev/tty` sehingga `whiptail` membeku sambil mencetak escape sequence panah (`^[[C^[[B`). Kini installer otomatis beralih ke mode non-interaktif yang aman agar tidak pernah hang, sambil menampilkan tips menjalankan `curl -fsSL ... | bash` tanpa `sudo` sebelum `bash` bila ingin wizard interaktif.
+  - Menambahkan helper `use_whiptail` (memeriksa `TERM` bukan `dumb` serta flag baru `--no-whiptail` / `--text`), mengubah seluruh redirect `whiptail` dari `3>&1 1>&2 2>&3 < /dev/tty` menjadi `3>&1 1>/dev/tty 2>&3 < /dev/tty`, dan menangani status batal (`Esc` / kode keluar selain `0`/`1`) pada dialog `--yesno` secara bersih (`exit 130`).
+- **Preservasi Konfigurasi AI pada `--update` & Flag Baru (`deploy/install.sh`)**:
+  - Pada mode `--update`, wizard Asisten AI kini dilewati secara default kecuali pengguna menambahkan flag baru `--reconfigure-ai`.
+  - Sebelum memperbarui service, installer membaca pengaturan yang sudah ada dari `/etc/bumiayu-hall/hall.db` (`ai_settings`: `chat_ai_enabled`, `ai_engine_kind`, `ai_bind_mode`, `ai_bind_host`, `publish_domain`) dengan fallback `Environment=HOST=` dari `bumiayu-9router.service`, serta melewatkan `bumiayu-hall init-ai` agar mode Tailscale/LAN atau engine custom tidak tertimpa ke `local` (`127.0.0.1`).
+  - Menambahkan pembersihan pengaman unit duplikat `bumiayu-9router-go.service` apabila berdampingan dengan `bumiayu-9router.service` (termasuk saat `--skip-9router` aktif) tanpa menghapus `/var/lib/9router`.
+- **Sinkronisasi Versi & `User-Agent` Dinamis (`VERSION`, `Cargo.toml`, `src/manager.rs`, `README.md`, `docs/ARCHITECTURE.md`)**:
+  - Menaikkan versi ke `2.2.06` (`Cargo.toml` `2.2.6`), mengubah `User-Agent` di `src/manager.rs` agar otomatis mengikuti `env!("CARGO_PKG_VERSION")`, dan menyelaraskan dokumentasi instalasi serta versi terbaru di `README.md` dan `docs/ARCHITECTURE.md`.
+
 ## [2.2.05] - 2027-01-02
 ### Fixed & Improved
 - **Hapus Duplikasi Instalasi `9router-go` (`deploy/install.sh`, `catalog.json`, `src/manager.rs`)**:

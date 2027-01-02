@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-HALL_VERSION="2.2.05"
+HALL_VERSION="2.2.06"
 SKIP_APPS=0
 SKIP_9ROUTER=0
 NON_INTERACTIVE=0
 DRY_RUN=0
 CHECK_DEPS_ONLY=0
 UPDATE_MODE=0
+RECONFIGURE_AI=0
+NO_WHIPTAIL=0
+PRESERVED_EXISTING_AI=0
 
 AI_ENABLED=1
 AI_ENGINE="9router_go"
@@ -25,6 +28,8 @@ for arg in "$@"; do
     --dry-run) DRY_RUN=1 ;;
     --check-deps) CHECK_DEPS_ONLY=1 ;;
     --update) UPDATE_MODE=1 ;;
+    --reconfigure-ai) RECONFIGURE_AI=1 ;;
+    --no-whiptail|--text) NO_WHIPTAIL=1 ;;
     --no-ai)
       AI_ENABLED=0
       AI_ENGINE="none"
@@ -126,25 +131,107 @@ if [ "$DRY_RUN" -eq 1 ]; then
   echo "Mode: DRY-RUN (simulasi penuh, tidak mengubah sistem)"
 fi
 
-# Interactive AI & Network Access Wizard (skipped on dry-run / non-interactive / preset flags)
-if [ "$NON_INTERACTIVE" -eq 0 ] && [ "$DRY_RUN" -eq 0 ] && [ "$CHECK_DEPS_ONLY" -eq 0 ] && [ -e /dev/tty ]; then
+# Safe interactive TTY detection (prevents whiptail hang under 'curl | sudo bash' with Defaults use_pty)
+CAN_INTERACT=0
+PIPED_SUDO_TTY_DETACHED=0
+PARENT_COMM="$(ps -o comm= -p "$PPID" 2>/dev/null | tr -d '[:space:]' || true)"
+
+if [ "$NON_INTERACTIVE" -eq 0 ] && [ "$DRY_RUN" -eq 0 ] && [ "$CHECK_DEPS_ONLY" -eq 0 ]; then
+  if [ -t 0 ] && ( : < /dev/tty ) 2>/dev/null; then
+    CAN_INTERACT=1
+  elif [ ! -t 0 ] && { [ "$PARENT_COMM" = "sudo" ] || [ "$PARENT_COMM" = "doas" ] || [ -n "${SUDO_USER:-}" ]; }; then
+    PIPED_SUDO_TTY_DETACHED=1
+    CAN_INTERACT=0
+  elif [ -t 1 ] && ( : < /dev/tty ) 2>/dev/null; then
+    CAN_INTERACT=1
+  fi
+fi
+
+use_whiptail() {
+  [ "$NO_WHIPTAIL" -eq 0 ] && command -v whiptail >/dev/null 2>&1 && [ -n "${TERM:-}" ] && [ "${TERM:-dumb}" != "dumb" ]
+}
+
+if [ "$PIPED_SUDO_TTY_DETACHED" -eq 1 ]; then
+  echo "Catatan: Terdeteksi 'curl | sudo bash' (sudo use_pty memutus input keyboard)."
+  echo "         Otomatis beralih ke mode non-interaktif agar installer tidak hang."
+  echo "         Tip wizard interaktif: jalankan tanpa sudo di pipe (curl -fsSL ... | bash)."
+fi
+
+# Preserve existing AI & bind configuration on --update (unless --reconfigure-ai or explicit CLI flags override)
+if [ "$UPDATE_MODE" -eq 1 ] && [ "$RECONFIGURE_AI" -eq 0 ] && [ "$DRY_RUN" -eq 0 ] && [ "$CHECK_DEPS_ONLY" -eq 0 ]; then
+  DB_ROW=""
+  if command -v sqlite3 >/dev/null 2>&1; then
+    if [ "$(id -u)" -eq 0 ]; then
+      if [ -f /etc/bumiayu-hall/hall.db ]; then
+        DB_ROW=$(sqlite3 -separator '|' /etc/bumiayu-hall/hall.db "SELECT chat_ai_enabled, ai_engine_kind, ai_bind_mode, ai_bind_host, publish_domain FROM ai_settings WHERE id = 1 LIMIT 1;" 2>/dev/null || true)
+      fi
+    elif sudo test -f /etc/bumiayu-hall/hall.db 2>/dev/null; then
+      DB_ROW=$(sudo sqlite3 -separator '|' /etc/bumiayu-hall/hall.db "SELECT chat_ai_enabled, ai_engine_kind, ai_bind_mode, ai_bind_host, publish_domain FROM ai_settings WHERE id = 1 LIMIT 1;" 2>/dev/null || true)
+    fi
+  fi
+
+  if [ -n "$DB_ROW" ]; then
+    IFS='|' read -r db_enabled db_engine db_bind_mode db_bind_host db_publish_domain <<< "$DB_ROW"
+    if [ "$AI_FLAGS_SET" -eq 0 ]; then
+      case "${db_enabled:-}" in
+        0) AI_ENABLED=0 ;;
+        1) AI_ENABLED=1 ;;
+      esac
+      if [ -n "${db_engine:-}" ]; then
+        AI_ENGINE="$db_engine"
+      fi
+      if [ "$AI_ENABLED" -eq 0 ] || [ "$AI_ENGINE" = "none" ] || [ "$AI_ENGINE" = "ollama" ] || [ "$AI_ENGINE" = "manual_openai" ]; then
+        SKIP_9ROUTER=1
+      fi
+    fi
+    if [ "$BIND_FLAGS_SET" -eq 0 ]; then
+      if [ -n "${db_bind_mode:-}" ]; then
+        BIND_MODE="$db_bind_mode"
+      fi
+      if [ -n "${db_bind_host:-}" ]; then
+        BIND_HOST="$db_bind_host"
+      fi
+    fi
+    if [ -z "$PUBLISH_DOMAIN" ] && [ -n "${db_publish_domain:-}" ]; then
+      PUBLISH_DOMAIN="$db_publish_domain"
+    fi
+    PRESERVED_EXISTING_AI=1
+  elif [ "$BIND_FLAGS_SET" -eq 0 ] && [ -f /etc/systemd/system/bumiayu-9router.service ]; then
+    EXISTING_HOST=$(grep -E '^Environment=HOST=' /etc/systemd/system/bumiayu-9router.service 2>/dev/null | head -n1 | cut -d= -f3- || true)
+    if [ -n "$EXISTING_HOST" ]; then
+      BIND_HOST="$EXISTING_HOST"
+      if [ "$BIND_HOST" = "0.0.0.0" ]; then
+        BIND_MODE="tailscale"
+      fi
+      PRESERVED_EXISTING_AI=1
+    fi
+  fi
+fi
+
+# Interactive AI & Network Access Wizard (skipped on dry-run / non-interactive / update unless --reconfigure-ai)
+if [ "$CAN_INTERACT" -eq 1 ] && { [ "$UPDATE_MODE" -eq 0 ] || [ "$RECONFIGURE_AI" -eq 1 ]; }; then
   if [ "$AI_FLAGS_SET" -eq 0 ] && [ "$SKIP_9ROUTER" -eq 0 ]; then
-    if command -v whiptail >/dev/null 2>&1; then
-      if whiptail --title "Asisten Chat AI Bumiayu Hall" --yesno "Aktifkan fitur Asisten Chat AI (Guardrail Rp0)?\n\nJika memilih Tidak, kolom pencarian Home akan bekerja sebagai filter aplikasi lokal biasa." 12 68 < /dev/tty > /dev/tty 2>&1; then
+    if use_whiptail; then
+      yesno_rc=0
+      whiptail --title "Asisten Chat AI Bumiayu Hall" --yesno "Aktifkan fitur Asisten Chat AI (Guardrail Rp0)?\n\nJika memilih Tidak, kolom pencarian Home akan bekerja sebagai filter aplikasi lokal biasa." 12 68 < /dev/tty > /dev/tty 2>&1 || yesno_rc=$?
+      if [ "$yesno_rc" -eq 0 ]; then
         AI_ENABLED=1
         PICKED_ENG=$(whiptail --title "Pilih Engine AI" --radiolist "Pilih gateway atau mode koneksi AI yang diinginkan:" 14 74 3 \
           "9router_go" "9router-go (rekomendasi ARM64, auto-install, port 20130)" ON \
           "9routerx" "9routerx (alternatif Go, auto-install, port 20128)" OFF \
           "manual_openai" "Lainnya / Manual (Ollama, Groq, OpenRouter, Gemini)" OFF \
-          3>&1 1>&2 2>&3 < /dev/tty || echo "9router_go")
+          3>&1 1>/dev/tty 2>&3 < /dev/tty || echo "9router_go")
         AI_ENGINE="${PICKED_ENG:-9router_go}"
         if [ "$AI_ENGINE" = "manual_openai" ]; then
           SKIP_9ROUTER=1
         fi
-      else
+      elif [ "$yesno_rc" -eq 1 ]; then
         AI_ENABLED=0
         AI_ENGINE="none"
         SKIP_9ROUTER=1
+      else
+        echo "Wizard dibatalkan oleh pengguna."
+        exit 130
       fi
     else
       echo ""
@@ -175,12 +262,12 @@ if [ "$NON_INTERACTIVE" -eq 0 ] && [ "$DRY_RUN" -eq 0 ] && [ "$CHECK_DEPS_ONLY" 
   fi
 
   if [ "$AI_ENABLED" -eq 1 ] && [ "$SKIP_9ROUTER" -eq 0 ] && { [ "$AI_ENGINE" = "9router_go" ] || [ "$AI_ENGINE" = "9routerx" ]; } && [ "$BIND_FLAGS_SET" -eq 0 ]; then
-    if command -v whiptail >/dev/null 2>&1; then
+    if use_whiptail; then
       PICKED_BIND=$(whiptail --title "Mode Akses Router AI" --radiolist "Pilih cakupan akses untuk dashboard ${AI_ENGINE} dan aplikasi:" 14 74 3 \
         "local" "Lokal saja (127.0.0.1, paling aman)" ON \
         "tailscale" "Tailscale / LAN (0.0.0.0, bisa diakses dari HP)" OFF \
         "publish" "Publik Domain (Reverse Proxy 9router.<domain>)" OFF \
-        3>&1 1>&2 2>&3 < /dev/tty || echo "local")
+        3>&1 1>/dev/tty 2>&3 < /dev/tty || echo "local")
       BIND_MODE="${PICKED_BIND:-local}"
     else
       echo ""
@@ -204,8 +291,8 @@ if [ "$NON_INTERACTIVE" -eq 0 ] && [ "$DRY_RUN" -eq 0 ] && [ "$CHECK_DEPS_ONLY" 
     fi
 
     if [ "$BIND_MODE" = "publish" ] && [ -z "$PUBLISH_DOMAIN" ]; then
-      if command -v whiptail >/dev/null 2>&1; then
-        PUBLISH_DOMAIN=$(whiptail --title "Domain Publik" --inputbox "Masukkan base domain (contoh: rumah.example.id). Nanti router AI diakses lewat 9router.<domain>:" 10 68 "" 3>&1 1>&2 2>&3 < /dev/tty || echo "")
+      if use_whiptail; then
+        PUBLISH_DOMAIN=$(whiptail --title "Domain Publik" --inputbox "Masukkan base domain (contoh: rumah.example.id). Nanti router AI diakses lewat 9router.<domain>:" 10 68 "" 3>&1 1>/dev/tty 2>&3 < /dev/tty || echo "")
       else
         printf "Masukkan base domain (contoh: rumah.example.id, Enter untuk lewati): " > /dev/tty
         read -r PUBLISH_DOMAIN < /dev/tty || PUBLISH_DOMAIN=""
@@ -305,7 +392,7 @@ if [ "$CHECK_DEPS_ONLY" -eq 1 ] || [ "$DRY_RUN" -eq 1 ]; then
   exit 0
 fi
 
-if [ "$NON_INTERACTIVE" -eq 0 ] && [ -e /dev/tty ]; then
+if [ "$CAN_INTERACT" -eq 1 ]; then
   printf "Lanjutkan instalasi/pembaruan ini? [Y/n]: " > /dev/tty
   read -r answer < /dev/tty || answer="y"
   case "${answer:-y}" in
@@ -475,25 +562,38 @@ if [ "$AI_ENABLED" -eq 1 ] && [ "$SKIP_9ROUTER" -eq 0 ]; then
   fi
 fi
 
-# Sync installer AI & network access choices directly into hall.db
-INIT_AI_ARGS=(
-  "init-ai"
-  "--db" "/etc/bumiayu-hall/hall.db"
-  "--config" "/etc/bumiayu-hall/config.yaml"
-  "--enabled" "$([ "$AI_ENABLED" -eq 1 ] && echo "true" || echo "false")"
-  "--engine" "$AI_ENGINE"
-  "--bind-mode" "$BIND_MODE"
-  "--bind-host" "$BIND_HOST"
-)
-if [ -n "$PUBLISH_DOMAIN" ]; then
-  INIT_AI_ARGS+=("--publish-domain" "$PUBLISH_DOMAIN")
+# Safety cleanup if duplicate unit still exists alongside canonical unit (even with --skip-9router)
+if [ -f /etc/systemd/system/bumiayu-9router.service ] && [ -f /etc/systemd/system/bumiayu-9router-go.service ]; then
+  echo "  -> Membersihkan unit duplikat bumiayu-9router-go.service (data /var/lib/9router tetap aman)..."
+  sudo systemctl stop bumiayu-9router-go.service 2>/dev/null || true
+  sudo systemctl disable bumiayu-9router-go.service 2>/dev/null || true
+  sudo rm -f /etc/systemd/system/bumiayu-9router-go.service
+  sudo systemctl daemon-reload
 fi
-sudo /usr/local/bin/bumiayu-hall "${INIT_AI_ARGS[@]}" || true
+
+# Sync installer AI & network access choices directly into hall.db
+if [ "$UPDATE_MODE" -eq 0 ] || [ "$AI_FLAGS_SET" -eq 1 ] || [ "$BIND_FLAGS_SET" -eq 1 ] || [ "$RECONFIGURE_AI" -eq 1 ] || [ ! -f /etc/bumiayu-hall/hall.db ]; then
+  INIT_AI_ARGS=(
+    "init-ai"
+    "--db" "/etc/bumiayu-hall/hall.db"
+    "--config" "/etc/bumiayu-hall/config.yaml"
+    "--enabled" "$([ "$AI_ENABLED" -eq 1 ] && echo "true" || echo "false")"
+    "--engine" "$AI_ENGINE"
+    "--bind-mode" "$BIND_MODE"
+    "--bind-host" "$BIND_HOST"
+  )
+  if [ -n "$PUBLISH_DOMAIN" ]; then
+    INIT_AI_ARGS+=("--publish-domain" "$PUBLISH_DOMAIN")
+  fi
+  sudo /usr/local/bin/bumiayu-hall "${INIT_AI_ARGS[@]}" || true
+else
+  echo "  -> Konfigurasi Chat AI & mode akses pada hall.db dipertahankan."
+fi
 
 echo ""
 echo "[2/4] Konfigurasi Keamanan..."
 if [ ! -f /etc/bumiayu-hall/secrets.json ]; then
-  if [ "$NON_INTERACTIVE" -eq 0 ] && command -v whiptail >/dev/null 2>&1 && [ -e /dev/tty ]; then
+  if [ "$CAN_INTERACT" -eq 1 ] && use_whiptail; then
     whiptail --title "Bumiayu Hall v${HALL_VERSION} Setup" --msgbox "Instalasi pertama terdeteksi.\n\nSandi default awal:\n- Admin: admin123\n- Root: root123\n\nSegera ubah sandi di tab Pengaturan -> Akses Administrator.\nUntuk TUI SSH jalankan: bumiayu-hall-tui" 13 66 < /dev/tty > /dev/tty 2>&1 || true
   else
     echo "  -> Instalasi pertama: Default Admin = admin123 | Root = root123"
@@ -801,11 +901,11 @@ EOF
 echo "[4/4] Pilihan Aplikasi Katalog (10 Aplikasi Opsional; 9router-go dikelola di tahap Asisten AI di atas)..."
 if [ "$SKIP_APPS" -eq 1 ] || [ "$NON_INTERACTIVE" -eq 1 ]; then
   echo "  -> Dilewati (mode --skip-apps / --non-interactive)."
-elif [ ! -e /dev/tty ]; then
+elif [ "$CAN_INTERACT" -eq 0 ]; then
   echo "  -> Terminal interaktif tidak tersedia. Anda dapat memasang aplikasi lewat tab Katalog di Web UI."
 else
   SELECTED=""
-  if command -v whiptail >/dev/null 2>&1; then
+  if use_whiptail; then
     if [ "$HOST_ARCH" = "linux-arm64" ]; then
       SELECTED=$(whiptail --title "Katalog Bumiayu Hall v${HALL_VERSION}" --checklist "Pilih aplikasi yang ingin dipasang/diperbarui (Spasi untuk memilih):" 19 76 10 \
         "senandung" "Senandung (Musik PWA, port 8989)" OFF \
@@ -818,7 +918,7 @@ else
         "beszel" "Beszel Hub (Monitoring Server, port 8090)" OFF \
         "gotify" "Gotify (Notifikasi Push, port 8086)" OFF \
         "fusion" "Fusion RSS (Pembaca Berita, port 8085)" OFF \
-        3>&1 1>&2 2>&3 < /dev/tty || true)
+        3>&1 1>/dev/tty 2>&3 < /dev/tty || true)
     else
       SELECTED=$(whiptail --title "Katalog Bumiayu Hall v${HALL_VERSION}" --checklist "Pilih aplikasi (Bugar khusus ARM64):" 19 76 9 \
         "senandung" "Senandung (Musik PWA, port 8989)" OFF \
@@ -830,7 +930,7 @@ else
         "beszel" "Beszel Hub (Monitoring Server, port 8090)" OFF \
         "gotify" "Gotify (Notifikasi Push, port 8086)" OFF \
         "fusion" "Fusion RSS (Pembaca Berita, port 8085)" OFF \
-        3>&1 1>&2 2>&3 < /dev/tty || true)
+        3>&1 1>/dev/tty 2>&3 < /dev/tty || true)
     fi
     SELECTED=$(echo "$SELECTED" | tr -d '"')
   else

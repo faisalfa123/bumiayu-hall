@@ -73,6 +73,15 @@ Binary utama tetap di bawah batas **50 MB** (profil rilis ramping dengan `lto = 
   - Setiap aplikasi terkelola selain `9router-go` mendapat skrip wrapper executable (`0755`) bertanda `# bumiayu-hall-cli-wrapper` yang memuat `/etc/bumiayu-apps/<slug>.env` dan default path data (`BUGAR_DB_PATH`/`BUGAR_HDD_DIR` untuk `bugar`, `DATA_DIR` untuk `dompetmungil`) lalu menjalankan `exec /opt/bumiayu-apps/<slug>/<slug> "$@"`.
   - File atau binary lama non-wrapper di `/usr/local/bin/<slug>` dicadangkan ke `/usr/local/bin/<slug>.pre-hall.bak` sebelum diganti. Pada proses `uninstall_app`, wrapper hanya dihapus bila memuat penanda `# bumiayu-hall-cli-wrapper`.
 
+## 0.6. Perbaikan Installer Non-Hang & Preservasi Update (v2.2.06)
+
+- **Deteksi TTY Aman untuk `curl | sudo bash` (`deploy/install.sh`)**:
+  - Pada Debian 12 / DietPi dengan `Defaults use_pty`, piping ke `sudo bash` mengalokasikan pty terisolasi tanpa meneruskan input keyboard dari SSH. Installer mendeteksi kondisi ini lewat kombinasi `[ -t 0 ]`, nama proses induk (`sudo`/`doas`), dan `SUDO_USER`, lalu menonaktifkan dialog interaktif (`CAN_INTERACT=0`) agar `whiptail` tidak pernah hang.
+  - Seluruh dialog `whiptail` yang menangkap nilai memakai `3>&1 1>/dev/tty 2>&3 < /dev/tty`, memeriksa status `TERM` serta flag `--no-whiptail` / `--text`, dan keluar bersih (`exit 130`) bila dialog awal dibatalkan.
+- **Preservasi Konfigurasi AI pada `--update` (`deploy/install.sh`)**:
+  - Mode `--update` melewatkan wizard AI (kecuali flag `--reconfigure-ai` diberikan), membaca nilai `ai_settings` yang sudah ada dari `/etc/bumiayu-hall/hall.db` (dengan fallback `Environment=HOST=` pada `bumiayu-9router.service`), serta tidak memanggil ulang `bumiayu-hall init-ai` agar mode `tailscale`/`publish` dan engine pilihan admin tidak tertimpa ke `local`.
+  - Pembersihan unit duplikat `bumiayu-9router-go.service` juga dijalankan sebagai jaring pengaman bila kedua file unit ditemukan berdampingan.
+
 ## 1. Skema Arsitektur Sistem
 
 ```mermaid

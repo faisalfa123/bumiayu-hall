@@ -1017,7 +1017,7 @@ pub async fn run_install_or_update_job(state: AppState, slug: String, is_update:
 
     let dl_client = Client::builder()
         .timeout(Duration::from_secs(180))
-        .user_agent("bumiayu-hall/2.2.05")
+        .user_agent(concat!("bumiayu-hall/", env!("CARGO_PKG_VERSION")))
         .build()
         .unwrap_or_else(|_| Client::new());
 

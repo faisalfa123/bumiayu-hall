@@ -6,6 +6,15 @@ Bumiayu Hall tidak membundel binary aplikasi lain ke dalam dirinya. **11 aplikas
 
 Untuk panduan lengkap setup, arti status koneksi, dan troubleshooting Asisten Chat AI (`9router-go` maupun alternatif gratis), baca [docs/AI_GUIDE.md](docs/AI_GUIDE.md). Untuk detail diagram sistem, flowchart instalasi/rollback, struktur direktori, dan kontrak API, baca [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Untuk standar visual, warna, dan aksesibilitas, baca [DESIGN.md](DESIGN.md).
 
+## Pembaruan v2.2.06 (Perbaikan Hang Installer & Preservasi Pengaturan Update)
+
+- **Tidak Lagi Hang di `whiptail` (`deploy/install.sh`)**:
+  - Installer kini mendeteksi pola `curl ... | sudo bash` (yang memutus `/dev/tty` akibat `Defaults use_pty` di Debian 12 / DietPi) dan otomatis beralih ke mode non-interaktif tanpa membeku.
+  - Seluruh dialog `whiptail` kini mengarahkan tampilan langsung ke `/dev/tty` (`3>&1 1>/dev/tty 2>&3 < /dev/tty`), mendukung flag `--no-whiptail` / `--text`, dan menangani tombol `Esc` dengan bersih.
+- **Pengaturan AI & Binding Tetap Aman saat `--update` (`deploy/install.sh`)**:
+  - Mode `--update` melewatkan wizard AI (gunakan `--reconfigure-ai` bila ingin mengatur ulang), membaca pengaturan aktif dari `/etc/bumiayu-hall/hall.db` (fallback `bumiayu-9router.service`), dan melewatkan `init-ai` agar pengaturan `tailscale`/`publish` atau engine custom tidak tertimpa ke `local`.
+  - Menambahkan pembersihan pengaman untuk unit duplikat `bumiayu-9router-go.service` tanpa menyentuh `/var/lib/9router`.
+
 ## Pembaruan v2.2.05 (Konsolidasi `9router-go` & Wrapper CLI Aplikasi)
 
 - **Tidak Ada Lagi Instalasi Ganda `9router-go` (`deploy/install.sh`, `catalog.json`, `src/manager.rs`)**:
@@ -135,7 +144,7 @@ Untuk arti setiap status (`Siap`, `Belum Terhubung`, `Batas Kuota`, `Belum Aktif
 Sumber versi utama tercatat pada [VERSION](VERSION) dan disinkronkan dalam format SemVer di [Cargo.toml](Cargo.toml):
 - **`A` (Major / Stable):** Rilis stabil besar atau perubahan arsitektur (contoh: `1.0.00` arsip di branch `v1-old` / `v1-stable`, serta `2.1.00` arsip pra-AI di branch `v2-old`).
 - **`B` (Beta / Feature):** Penambahan fitur dalam siklus rilis berjalan (contoh: `2.2.00`).
-- **`CC` (Canary / Bugfix):** Perbaikan bug cepat atau penyesuaian minor (contoh: `2.2.03` versi lokal saat ini).
+- **`CC` (Canary / Bugfix):** Perbaikan bug cepat atau penyesuaian minor (contoh: `2.2.06` versi terbaru saat ini).
 
 ## Aturan Kontribusi & Dokumentasi Proyek
 
@@ -148,25 +157,33 @@ Repositori ini memberlakukan aturan wajib pada [AGENTS.md](AGENTS.md) dan [GEMIN
 
 | Branch | Versi | Keterangan |
 | --- | --- | --- |
-| `main` (default) | `v2.2.03` (terbaru) | Integrasi Bridge API v1 multi-profil (Anti Salah Akun), konfirmasi hybrid seamless, guardrail anti-halusinasi, perbaikan `DATA_DIR=/var/lib/9router`, diagnostik 4 lampu AI, panduan [docs/AI_GUIDE.md](docs/AI_GUIDE.md), Guardrail Rp0, 11 aplikasi katalog resmi, Terminal TUI `bumiayu-hall-tui`, dan animasi halus gaya iOS. |
+| `main` (default) | `v2.2.06` (terbaru) | Perbaikan hang `whiptail` pada `curl \| sudo bash`, preservasi pengaturan AI saat `--update`, konsolidasi unit kanonis `bumiayu-9router.service`, wrapper CLI `/usr/local/bin/<slug>`, Master Bridge Token 1 per aplikasi, Lazy 1-Step Device Login, serta dokumentasi [docs/AI_GUIDE.md](docs/AI_GUIDE.md). |
 | `v2-old` | `v2.1.00` | Arsip v2 sebelum integrasi Asisten Chat AI (Mode Kantor Keep-Alive, Katalog 3 aplikasi, safe-area iPhone, PWA Quick Actions). |
 | `v1-old` / `v1-stable` | `v1.0.00` | Arsip v1 stabil (launcher awal sebelum standalone app manager dan Mode Kantor Keep-Alive). |
 
 ## Cara Menjalankan
 
 ### 1. Instalasi Otomatis di Linux / Odroid C2 / STB HG680P (`systemd`)
-Script installer menjalankan pemindaian dependensi bergaya `apt` dengan konfirmasi transparan, wizard Asisten Chat AI (pilihan aktif atau nonaktif, engine `9router-go`, `9routerx`, `ollama`, atau `manual_openai`, serta mode akses `local`, `tailscale`, atau `publish`), pemasangan wrapper `bumiayu-hall-tui`, dan menu pilihan **11 aplikasi katalog resmi**:
+Script installer menjalankan pemindaian dependensi bergaya `apt` dengan konfirmasi transparan, wizard Asisten Chat AI (pilihan aktif atau nonaktif, engine `9router-go`, `9routerx`, `ollama`, atau `manual_openai`, serta mode akses `local`, `tailscale`, atau `publish`), pemasangan wrapper `bumiayu-hall-tui`, dan menu pilihan **10 aplikasi katalog opsional** (`9router-go` dikelola satu kali pada tahap Asisten AI).
+
+Untuk wizard interaktif (`whiptail` atau menu teks), jalankan **tanpa `sudo` sebelum `bash`** agar input keyboard SSH tidak terputus oleh `Defaults use_pty`. Bila tetap memakai `| sudo bash`, mulai `v2.2.06` installer otomatis beralih ke mode non-interaktif agar tidak hang:
 ```bash
 curl -fsSL https://raw.githubusercontent.com/faisalfa123/bumiayu-hall/main/deploy/install.sh | bash
 ```
 
-Untuk memperbarui instalasi yang sudah ada:
+Untuk memperbarui instalasi yang sudah ada (melewatkan wizard AI dan mempertahankan pengaturan `hall.db` / Tailscale):
 ```bash
 curl -fsSL https://raw.githubusercontent.com/faisalfa123/bumiayu-hall/main/deploy/install.sh | bash -s -- --update
 ```
 
 Contoh penggunaan flag CLI:
 ```bash
+# Perbarui Bumiayu Hall saja tanpa membuka menu katalog aplikasi
+curl -fsSL https://raw.githubusercontent.com/faisalfa123/bumiayu-hall/main/deploy/install.sh | bash -s -- --update --skip-apps
+
+# Atur ulang wizard Asisten AI saat update dengan menu teks tanpa whiptail
+curl -fsSL https://raw.githubusercontent.com/faisalfa123/bumiayu-hall/main/deploy/install.sh | bash -s -- --update --reconfigure-ai --no-whiptail
+
 # Hanya pasang/perbarui Bumiayu Hall tanpa Asisten Chat AI dan tanpa menu aplikasi katalog
 curl -fsSL https://raw.githubusercontent.com/faisalfa123/bumiayu-hall/main/deploy/install.sh | bash -s -- --no-ai --skip-apps
 
