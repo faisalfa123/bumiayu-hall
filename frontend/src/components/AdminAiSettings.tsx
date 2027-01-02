@@ -4,15 +4,22 @@ import {
   ArrowUp,
   Check,
   Download,
+  Eye,
+  EyeOff,
+  KeyRound,
   Plus,
   RefreshCw,
   Save,
   Shield,
   Trash2,
+  UserCheck,
 } from 'lucide-react';
 import {
   AiAdminOverview,
   AiModelView,
+  BridgeAccountOption,
+  BridgeProbeResultView,
+  BridgeProfileAdminView,
   DependencyScanReport,
   JobEvent,
   MedicalKbItem,
@@ -47,6 +54,34 @@ export function AdminAiSettings({
   const [aiBindHost, setAiBindHost] = useState('127.0.0.1');
   const [routerUrl, setRouterUrl] = useState('http://127.0.0.1:20130/v1');
   const [routerKey, setRouterKey] = useState('');
+  const [showRouterKey, setShowRouterKey] = useState(false);
+
+  // Multi-profile Bridge v1 (Anti Salah Akun)
+  const [bpEditingId, setBpEditingId] = useState<string | null>(null);
+  const [bpId, setBpId] = useState('');
+  const [bpDisplayName, setBpDisplayName] = useState('');
+  const [bpPin, setBpPin] = useState('');
+  const [bpClearPin, setBpClearPin] = useState(false);
+  const [bpShowPin, setBpShowPin] = useState(false);
+  const [bpBugarToken, setBpBugarToken] = useState('');
+  const [bpClearBugarToken, setBpClearBugarToken] = useState(false);
+  const [bpShowBugarToken, setBpShowBugarToken] = useState(false);
+  const [bpBugarLabel, setBpBugarLabel] = useState('');
+  const [bpDmToken, setBpDmToken] = useState('');
+  const [bpClearDmToken, setBpClearDmToken] = useState(false);
+  const [bpShowDmToken, setBpShowDmToken] = useState(false);
+  const [bpDmLabel, setBpDmLabel] = useState('');
+  const [bpDmDefaultAccId, setBpDmDefaultAccId] = useState('');
+  const [bpDmDefaultAccName, setBpDmDefaultAccName] = useState('');
+  const [bpIsDefault, setBpIsDefault] = useState(false);
+  const [bpSaving, setBpSaving] = useState(false);
+  const [bpTestingId, setBpTestingId] = useState<string | null>(null);
+  const [bpConfirmDeleteId, setBpConfirmDeleteId] = useState<string | null>(null);
+  const [bpProbeResults, setBpProbeResults] = useState<
+    Record<string, { bugar: BridgeProbeResultView; dompetmungil: BridgeProbeResultView }>
+  >({});
+  const [bpWalletOptions, setBpWalletOptions] = useState<BridgeAccountOption[]>([]);
+  const [bpMessage, setBpMessage] = useState('');
   const [hybridFallback, setHybridFallback] = useState(true);
   const [thresholdPct, setThresholdPct] = useState(90);
   const [rpmLimit, setRpmLimit] = useState(20);
@@ -527,6 +562,149 @@ export function AdminAiSettings({
     }
   };
 
+  const resetProfileForm = () => {
+    setBpEditingId(null);
+    setBpId('');
+    setBpDisplayName('');
+    setBpPin('');
+    setBpClearPin(false);
+    setBpBugarToken('');
+    setBpClearBugarToken(false);
+    setBpBugarLabel('');
+    setBpDmToken('');
+    setBpClearDmToken(false);
+    setBpDmLabel('');
+    setBpDmDefaultAccId('');
+    setBpDmDefaultAccName('');
+    setBpIsDefault(false);
+    setBpWalletOptions([]);
+  };
+
+  const handleEditProfile = (p: BridgeProfileAdminView) => {
+    setBpEditingId(p.id);
+    setBpId(p.id);
+    setBpDisplayName(p.display_name);
+    setBpPin('');
+    setBpClearPin(false);
+    setBpBugarToken('');
+    setBpClearBugarToken(false);
+    setBpBugarLabel(p.bugar_account_label || '');
+    setBpDmToken('');
+    setBpClearDmToken(false);
+    setBpDmLabel(p.dm_account_label || '');
+    setBpDmDefaultAccId(p.dm_default_account_id || '');
+    setBpDmDefaultAccName(p.dm_default_account_name || '');
+    setBpIsDefault(Boolean(p.is_default));
+    setBpWalletOptions(bpProbeResults[p.id]?.dompetmungil.accounts || []);
+    setBpMessage('');
+  };
+
+  const handleSaveProfile = async () => {
+    const cleanId = bpId.trim().toLowerCase();
+    if (!cleanId || !bpDisplayName.trim()) {
+      setBpMessage('ID profil dan nama profil wajib diisi.');
+      return;
+    }
+    if (bpBugarToken.includes('\u2022') || bpDmToken.includes('\u2022')) {
+      setBpMessage('Token Bridge mengandung karakter sensor (•). Salin ulang token asli bhb_...');
+      return;
+    }
+    setBpSaving(true);
+    setBpMessage('');
+    try {
+      const endpoint = bpEditingId
+        ? `/api/v2/admin/bridge/profiles/${encodeURIComponent(bpEditingId)}`
+        : '/api/v2/admin/bridge/profiles';
+      const method = bpEditingId ? 'PUT' : 'POST';
+      const res = await fetch(endpoint, {
+        method,
+        headers: authHeaders(true),
+        body: JSON.stringify({
+          id: cleanId,
+          display_name: bpDisplayName.trim(),
+          ...(bpPin.trim() ? { pin: bpPin.trim() } : {}),
+          clear_pin: bpClearPin,
+          ...(bpBugarToken.trim() ? { bugar_token: bpBugarToken.trim() } : {}),
+          clear_bugar_token: bpClearBugarToken,
+          bugar_account_label: bpBugarLabel.trim(),
+          ...(bpDmToken.trim() ? { dm_token: bpDmToken.trim() } : {}),
+          clear_dm_token: bpClearDmToken,
+          dm_account_label: bpDmLabel.trim(),
+          dm_default_account_id: bpDmDefaultAccId.trim(),
+          dm_default_account_name: bpDmDefaultAccName.trim(),
+          is_default: bpIsDefault,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        onNotify(`Profil Bridge ${bpDisplayName.trim()} disimpan (token terenkripsi).`);
+        setBpMessage(`Profil ${bpDisplayName.trim()} berhasil disimpan.`);
+        resetProfileForm();
+        await loadOverview();
+      } else {
+        setBpMessage(data.error || 'Gagal menyimpan profil Bridge.');
+      }
+    } catch {
+      setBpMessage('Tidak dapat menghubungi server saat menyimpan profil Bridge.');
+    } finally {
+      setBpSaving(false);
+    }
+  };
+
+  const handleDeleteProfile = async (id: string) => {
+    try {
+      const res = await fetch(`/api/v2/admin/bridge/profiles/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+        headers: authHeaders(false),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setBpConfirmDeleteId(null);
+        if (bpEditingId === id) resetProfileForm();
+        onNotify(`Profil Bridge ${id} dihapus.`);
+        await loadOverview();
+      } else {
+        setBpMessage(data.error || 'Gagal menghapus profil Bridge.');
+      }
+    } catch {
+      setBpMessage('Gagal menghubungi server saat menghapus profil.');
+    }
+  };
+
+  const handleTestProfile = async (id: string) => {
+    setBpTestingId(id);
+    setBpMessage('');
+    try {
+      const res = await fetch(
+        `/api/v2/admin/bridge/profiles/${encodeURIComponent(id)}/test`,
+        {
+          method: 'POST',
+          headers: authHeaders(false),
+        }
+      );
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        const bugarRes: BridgeProbeResultView = data.bugar;
+        const dmRes: BridgeProbeResultView = data.dompetmungil;
+        setBpProbeResults((prev) => ({
+          ...prev,
+          [id]: { bugar: bugarRes, dompetmungil: dmRes },
+        }));
+        if (bpEditingId === id && Array.isArray(dmRes.accounts)) {
+          setBpWalletOptions(dmRes.accounts);
+        }
+        onNotify(`Uji Bridge profil ${id} selesai.`);
+        await loadOverview();
+      } else {
+        setBpMessage(data.error || 'Gagal menguji koneksi Bridge profil.');
+      }
+    } catch {
+      setBpMessage('Tidak dapat menghubungi server saat menguji Bridge.');
+    } finally {
+      setBpTestingId(null);
+    }
+  };
+
   const handleTestMask = async () => {
     const res = await fetch('/api/v2/admin/privacy/test-mask', {
       method: 'POST',
@@ -835,14 +1013,34 @@ export function AdminAiSettings({
                   API Key Gateway{' '}
                   {overview?.settings.router_api_key_set ? '(Tersimpan terenkripsi)' : ''}
                 </label>
-                <input
-                  id="ai-router-key"
-                  type="password"
-                  value={routerKey}
-                  onChange={(e) => setRouterKey(e.target.value)}
-                  placeholder="Biarkan kosong jika tidak diubah"
-                  className={inputCls}
-                />
+                <div className="flex items-center gap-xs">
+                  <input
+                    id="ai-router-key"
+                    type={showRouterKey ? 'text' : 'password'}
+                    autoComplete="off"
+                    value={routerKey}
+                    onChange={(e) => setRouterKey(e.target.value)}
+                    placeholder="Biarkan kosong jika tidak diubah"
+                    className={`${inputCls} flex-1 font-mono`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowRouterKey((prev) => !prev)}
+                    aria-label={showRouterKey ? 'Sembunyikan API Key Gateway' : 'Tampilkan API Key Gateway'}
+                    className="ios-tap inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline text-light-on-surface dark:text-dark-on-surface shrink-0"
+                  >
+                    {showRouterKey ? (
+                      <EyeOff className="w-4 h-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+                {routerKey.includes('\u2022') && (
+                  <p role="alert" className="mt-1 font-body text-card-subtitle text-light-danger dark:text-dark-danger">
+                    Terdeteksi karakter sensor (•). Jangan salin teks yang disensor, gunakan tombol salin atau kunci asli dari dashboard 9router.
+                  </p>
+                )}
               </div>
               <div>
                 <label htmlFor="ai-threshold" className="block font-label text-label-sm mb-xs">
@@ -1343,13 +1541,437 @@ export function AdminAiSettings({
             </div>
           </div>
 
-          {/* Connected Bridge Apps (No credentials stored) */}
+          {/* Multi-profile Bridge v1 (Anti Salah Akun) */}
+          <div className="p-md rounded-card bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-md">
+            <div className="flex flex-wrap items-center justify-between gap-sm">
+              <div className="min-w-0">
+                <h4 className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface flex items-center gap-xs">
+                  <UserCheck className="w-4 h-4 text-light-primary dark:text-dark-primary shrink-0" aria-hidden="true" />
+                  <span>Profil Bridge Multi-Akun (Anti Salah Akun)</span>
+                </h4>
+                <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Setiap profil memisahkan token Bridge API Bugar dan DompetMungil (format bhb_..., terenkripsi di hall.db dan tidak pernah dikirim balik ke browser), kunci PIN Argon2 opsional, serta dompet default DompetMungil.
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1 px-sm py-xs rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-telemetry-mono-sm text-light-primary dark:text-dark-primary">
+                <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{(overview?.bridge_profiles || []).length} profil</span>
+              </span>
+            </div>
+
+            {loading && !overview ? (
+              <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Memuat daftar profil Bridge...
+              </p>
+            ) : (overview?.bridge_profiles || []).length === 0 ? (
+              <div className="p-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant">
+                <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                  Belum ada profil Bridge terdaftar. Tanpa profil, konfirmasi draft akan memakai mode cadangan (meminta PIN Bugar atau login DompetMungil sekali pakai).
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-sm">
+                {(overview?.bridge_profiles || []).map((p) => {
+                  const probe = bpProbeResults[p.id];
+                  const isDeleting = bpConfirmDeleteId === p.id;
+                  return (
+                    <div
+                      key={p.id}
+                      className="p-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant space-y-sm"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-sm">
+                        <div className="min-w-0 flex-1 space-y-xs">
+                          <div className="flex flex-wrap items-center gap-xs">
+                            <p className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface">
+                              {p.display_name}
+                            </p>
+                            <span className="font-mono text-telemetry-mono-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                              ({p.id})
+                            </span>
+                            {p.is_default && (
+                              <span className="px-xs py-0.5 rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm">
+                                Default
+                              </span>
+                            )}
+                            {p.has_pin && (
+                              <span className="px-xs py-0.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface">
+                                PIN Aktif
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-xs font-body text-card-subtitle">
+                            <div className="p-xs rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant">
+                              <p className="font-label text-label-sm text-light-on-surface dark:text-dark-on-surface">
+                                Bugar: {p.bugar_token_set ? 'Token Tersimpan' : 'Belum Diatur'}
+                              </p>
+                              <p className="text-light-on-surface-variant dark:text-dark-on-surface-variant break-words">
+                                Akun: {p.bugar_account_label || 'belum berlabel'}
+                                {p.bugar_scopes.length > 0 ? ` | scope: ${p.bugar_scopes.join(', ')}` : ''}
+                              </p>
+                              {probe && (
+                                <p
+                                  className={
+                                    probe.bugar.ok
+                                      ? 'text-light-primary dark:text-dark-primary break-words'
+                                      : 'text-light-tertiary dark:text-dark-tertiary break-words'
+                                  }
+                                >
+                                  {probe.bugar.message}
+                                </p>
+                              )}
+                            </div>
+
+                            <div className="p-xs rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant">
+                              <p className="font-label text-label-sm text-light-on-surface dark:text-dark-on-surface">
+                                DompetMungil: {p.dm_token_set ? 'Token Tersimpan' : 'Belum Diatur'}
+                              </p>
+                              <p className="text-light-on-surface-variant dark:text-dark-on-surface-variant break-words">
+                                Akun: {p.dm_account_label || 'belum berlabel'}
+                                {p.dm_default_account_name ? ` | dompet: ${p.dm_default_account_name}` : ''}
+                                {p.dm_scopes.length > 0 ? ` | scope: ${p.dm_scopes.join(', ')}` : ''}
+                              </p>
+                              {probe && (
+                                <p
+                                  className={
+                                    probe.dompetmungil.ok
+                                      ? 'text-light-primary dark:text-dark-primary break-words'
+                                      : 'text-light-tertiary dark:text-dark-tertiary break-words'
+                                  }
+                                >
+                                  {probe.dompetmungil.message}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-xs shrink-0">
+                          <button
+                            type="button"
+                            disabled={bpTestingId === p.id}
+                            onClick={() => handleTestProfile(p.id)}
+                            className="ios-tap inline-flex items-center justify-center gap-xs min-h-[44px] px-md rounded-sm bg-light-surface dark:bg-dark-surface border border-light-primary dark:border-dark-primary font-label text-label-sm text-light-primary dark:text-dark-primary disabled:opacity-60"
+                          >
+                            <RefreshCw className="w-4 h-4" aria-hidden="true" />
+                            <span>{bpTestingId === p.id ? 'Menguji...' : 'Uji Bridge'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleEditProfile(p)}
+                            className="ios-tap min-h-[44px] px-md rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface"
+                          >
+                            Edit
+                          </button>
+                          {!isDeleting ? (
+                            <button
+                              type="button"
+                              aria-label={`Hapus profil ${p.display_name}`}
+                              onClick={() => setBpConfirmDeleteId(p.id)}
+                              className="ios-tap inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm border border-light-danger dark:border-dark-danger text-light-danger dark:text-dark-danger"
+                            >
+                              <Trash2 className="w-4 h-4" aria-hidden="true" />
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-xs">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteProfile(p.id)}
+                                className="ios-tap min-h-[44px] px-sm rounded-sm bg-light-danger text-light-on-danger dark:bg-dark-danger dark:text-dark-on-danger font-label text-label-sm"
+                              >
+                                Ya, Hapus
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setBpConfirmDeleteId(null)}
+                                className="ios-tap min-h-[44px] px-sm rounded-sm border border-light-outline dark:border-dark-outline font-label text-label-sm"
+                              >
+                                Batal
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="pt-sm border-t border-light-outline-variant dark:border-dark-outline-variant space-y-sm">
+              <p className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface">
+                {bpEditingId ? `Edit Profil Bridge: ${bpEditingId}` : 'Tambah Profil Bridge Baru'}
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-sm">
+                <div>
+                  <label htmlFor="bp-id" className="block font-label text-label-sm mb-xs">
+                    ID Profil (huruf kecil, angka, - atau _)
+                  </label>
+                  <input
+                    id="bp-id"
+                    type="text"
+                    disabled={Boolean(bpEditingId)}
+                    value={bpId}
+                    onChange={(e) => setBpId(e.target.value)}
+                    placeholder="mis. faisal atau keluarga"
+                    className={`${inputCls} font-mono disabled:opacity-60`}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="bp-name" className="block font-label text-label-sm mb-xs">
+                    Nama Profil
+                  </label>
+                  <input
+                    id="bp-name"
+                    type="text"
+                    value={bpDisplayName}
+                    onChange={(e) => setBpDisplayName(e.target.value)}
+                    placeholder="mis. Profil Utama"
+                    className={inputCls}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="bp-pin" className="block font-label text-label-sm mb-xs">
+                    PIN Profil Opsional (Argon2, min. 4 karakter)
+                  </label>
+                  <div className="flex items-center gap-xs">
+                    <input
+                      id="bp-pin"
+                      type={bpShowPin ? 'text' : 'password'}
+                      autoComplete="off"
+                      value={bpPin}
+                      onChange={(e) => setBpPin(e.target.value)}
+                      placeholder={bpEditingId ? 'Kosongkan bila tidak diubah' : 'Kosongkan bila tanpa PIN'}
+                      className={`${inputCls} flex-1`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setBpShowPin((prev) => !prev)}
+                      aria-label={bpShowPin ? 'Sembunyikan PIN profil' : 'Tampilkan PIN profil'}
+                      className="ios-tap inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline shrink-0"
+                    >
+                      {bpShowPin ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
+                    </button>
+                  </div>
+                  {bpEditingId && (
+                    <label className="mt-xs flex items-center gap-xs min-h-[44px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bpClearPin}
+                        onChange={(e) => setBpClearPin(e.target.checked)}
+                        className="w-4 h-4"
+                      />
+                      <span className="font-body text-card-subtitle">Hapus PIN profil ini</span>
+                    </label>
+                  )}
+                </div>
+                <div className="flex items-end">
+                  <label className="flex items-center gap-sm min-h-[44px] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={bpIsDefault}
+                      onChange={(e) => setBpIsDefault(e.target.checked)}
+                      className="w-5 h-5 shrink-0"
+                    />
+                    <span className="font-body text-body-md text-light-on-surface dark:text-dark-on-surface">
+                      Jadikan profil default saat Chat AI dibuka
+                    </span>
+                  </label>
+                </div>
+
+                <div>
+                  <label htmlFor="bp-bugar-tok" className="block font-label text-label-sm mb-xs">
+                    Token Bridge Bugar (bhb_...)
+                  </label>
+                  <div className="flex items-center gap-xs">
+                    <input
+                      id="bp-bugar-tok"
+                      type={bpShowBugarToken ? 'text' : 'password'}
+                      autoComplete="off"
+                      value={bpBugarToken}
+                      onChange={(e) => setBpBugarToken(e.target.value)}
+                      placeholder={bpEditingId ? 'Kosongkan bila tidak diubah' : 'bhb_...'}
+                      className={`${inputCls} flex-1 font-mono`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setBpShowBugarToken((prev) => !prev)}
+                      aria-label={bpShowBugarToken ? 'Sembunyikan token Bugar' : 'Tampilkan token Bugar'}
+                      className="ios-tap inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline shrink-0"
+                    >
+                      {bpShowBugarToken ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
+                    </button>
+                  </div>
+                  {bpBugarToken.includes('\u2022') && (
+                    <p role="alert" className="mt-1 font-body text-card-subtitle text-light-danger dark:text-dark-danger">
+                      Terdeteksi karakter sensor (•). Salin token asli bhb_... dari menu Pengaturan Bugar.
+                    </p>
+                  )}
+                  {bpEditingId && (
+                    <label className="mt-xs flex items-center gap-xs min-h-[44px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bpClearBugarToken}
+                        onChange={(e) => setBpClearBugarToken(e.target.checked)}
+                        className="w-4 h-4"
+                      />
+                      <span className="font-body text-card-subtitle">Hapus token Bugar</span>
+                    </label>
+                  )}
+                </div>
+
+                <div>
+                  <label htmlFor="bp-bugar-label" className="block font-label text-label-sm mb-xs">
+                    Label Akun Bugar (opsional / cadangan v0.1.7)
+                  </label>
+                  <input
+                    id="bp-bugar-label"
+                    type="text"
+                    value={bpBugarLabel}
+                    onChange={(e) => setBpBugarLabel(e.target.value)}
+                    placeholder="mis. Akun Bugar Pribadi"
+                    className={inputCls}
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="bp-dm-tok" className="block font-label text-label-sm mb-xs">
+                    Token Bridge DompetMungil (bhb_...)
+                  </label>
+                  <div className="flex items-center gap-xs">
+                    <input
+                      id="bp-dm-tok"
+                      type={bpShowDmToken ? 'text' : 'password'}
+                      autoComplete="off"
+                      value={bpDmToken}
+                      onChange={(e) => setBpDmToken(e.target.value)}
+                      placeholder={bpEditingId ? 'Kosongkan bila tidak diubah' : 'bhb_...'}
+                      className={`${inputCls} flex-1 font-mono`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setBpShowDmToken((prev) => !prev)}
+                      aria-label={bpShowDmToken ? 'Sembunyikan token DompetMungil' : 'Tampilkan token DompetMungil'}
+                      className="ios-tap inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline shrink-0"
+                    >
+                      {bpShowDmToken ? <EyeOff className="w-4 h-4" aria-hidden="true" /> : <Eye className="w-4 h-4" aria-hidden="true" />}
+                    </button>
+                  </div>
+                  {bpDmToken.includes('\u2022') && (
+                    <p role="alert" className="mt-1 font-body text-card-subtitle text-light-danger dark:text-dark-danger">
+                      Terdeteksi karakter sensor (•). Salin token asli bhb_... dari menu Pengaturan DompetMungil.
+                    </p>
+                  )}
+                  {bpEditingId && (
+                    <label className="mt-xs flex items-center gap-xs min-h-[44px] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bpClearDmToken}
+                        onChange={(e) => setBpClearDmToken(e.target.checked)}
+                        className="w-4 h-4"
+                      />
+                      <span className="font-body text-card-subtitle">Hapus token DompetMungil</span>
+                    </label>
+                  )}
+                </div>
+
+                <div>
+                  <label htmlFor="bp-dm-label" className="block font-label text-label-sm mb-xs">
+                    Label Akun DompetMungil (opsional / cadangan)
+                  </label>
+                  <input
+                    id="bp-dm-label"
+                    type="text"
+                    value={bpDmLabel}
+                    onChange={(e) => setBpDmLabel(e.target.value)}
+                    placeholder="mis. Dompet Pribadi"
+                    className={inputCls}
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label htmlFor="bp-dm-wallet" className="block font-label text-label-sm mb-xs">
+                    Dompet Default DompetMungil
+                  </label>
+                  {bpWalletOptions.length > 0 ? (
+                    <select
+                      id="bp-dm-wallet"
+                      value={bpDmDefaultAccId}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const found = bpWalletOptions.find((w) => w.id === val);
+                        setBpDmDefaultAccId(val);
+                        setBpDmDefaultAccName(found ? found.name : '');
+                      }}
+                      className={inputCls}
+                    >
+                      <option value="">Otomatis (dompet pertama / pilih saat konfirmasi)</option>
+                      {bpWalletOptions.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.name} {w.account_type ? `(${w.account_type})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-sm">
+                      <input
+                        id="bp-dm-wallet"
+                        type="text"
+                        value={bpDmDefaultAccId}
+                        onChange={(e) => setBpDmDefaultAccId(e.target.value)}
+                        placeholder="ID dompet (otomatis terisi setelah Uji Bridge)"
+                        className={`${inputCls} font-mono`}
+                      />
+                      <input
+                        aria-label="Nama dompet default DompetMungil"
+                        type="text"
+                        value={bpDmDefaultAccName}
+                        onChange={(e) => setBpDmDefaultAccName(e.target.value)}
+                        placeholder="Nama dompet default (mis. Cash)"
+                        className={inputCls}
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {bpMessage && (
+                <p role="status" className="font-body text-card-subtitle text-light-primary dark:text-dark-primary">
+                  {bpMessage}
+                </p>
+              )}
+
+              <div className="flex flex-wrap gap-sm">
+                <button
+                  type="button"
+                  disabled={bpSaving}
+                  onClick={handleSaveProfile}
+                  className="ios-tap cel-card inline-flex items-center gap-xs min-h-[44px] px-lg rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm disabled:opacity-60"
+                >
+                  <Check className="w-4 h-4" aria-hidden="true" />
+                  <span>{bpSaving ? 'Menyimpan...' : 'Simpan Profil'}</span>
+                </button>
+                {bpEditingId && (
+                  <button
+                    type="button"
+                    onClick={resetProfileForm}
+                    className="ios-tap min-h-[44px] px-md rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-label text-label-sm"
+                  >
+                    Batal Edit
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Connected Bridge Apps (URL Registry) */}
           <div className="p-md rounded-card bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant space-y-sm">
             <h4 className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface">
               Aplikasi Bridge Terhubung
             </h4>
             <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Kredensial Bugar dan DompetMungil tidak disimpan di server. Pengguna diminta memasukkannya saat menekan Konfirmasi &amp; Simpan.
+              Token Bridge v1 per akun dikelola terenkripsi di bagian Profil Bridge Multi-Akun di atas. Jika token profil belum diatur, sistem memakai mode cadangan (meminta PIN atau login sekali pakai saat konfirmasi).
             </p>
             <div className="space-y-sm">
               {(overview?.bridge_apps || []).map((b) => (

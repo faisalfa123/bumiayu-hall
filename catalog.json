@@ -263,7 +263,7 @@
         "HOST": "{BIND_HOST}",
         "BIND_ADDR": "{BIND_HOST}",
         "PORT": "{PORT}",
-        "DATA_DIR": "{DATA_DIR}"
+        "DATA_DIR": "/var/lib/9router"
       },
       "legacy_units": ["bumiayu-9router.service", "9router-go.service"],
       "optional_deps": [],

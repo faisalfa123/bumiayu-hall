@@ -32,6 +32,25 @@ Binary utama tetap di bawah batas **50 MB** (profil rilis ramping dengan `lto = 
   - Endpoint admin baru `POST /api/v2/admin/ai/models/reset-cooldown` (wajib `X-Admin-Token`) mereset cooldown dan catatan `last_error` seluruh model. Menyimpan pengaturan AI (`PUT /api/v2/admin/ai/settings`) dan memperbarui model (`upsert_model`) juga mereset cooldown secara otomatis.
   - Panduan lengkap pengguna dan troubleshooting tersedia di [docs/AI_GUIDE.md](AI_GUIDE.md).
 
+## 0.3. Integrasi Bridge API v1, Multi-Profil Anti Salah Akun & Anti-Halusinasi (v2.2.03)
+
+- **Tabel Terpisah `bridge_profiles` & `bridge_profile_sessions` (`src/db.rs`)**:
+  - Tabel `bridge_apps` tetap bebas kolom kredensial (URL registry saja). Token Bridge API v1 (`bhb_...`) Bugar dan DompetMungil disimpan terenkripsi `ChaCha20Poly1305` di `bridge_profiles`, bersama `pin_hash` Argon2 opsional, `bugar_account_label`, `dm_account_label`, `dm_default_account_id`, `dm_default_account_name`, `scopes`, dan penanda `is_default`.
+  - `bridge_profile_sessions` menyimpan token sesi profil (berlaku 30 hari) setelah verifikasi PIN Argon2.
+  - Kolom `profile_id` dan `account_label` ditambahkan secara idempoten ke `pending_drafts` untuk mengunci kepemilikan setiap draft dan menolak konfirmasi lintas profil (`HTTP 409 PROFILE_MISMATCH`).
+- **Kontrak API Multi-Profil (`src/v2_api.rs`, `src/main.rs`)**:
+  - Publik (tanpa membocorkan secret/token): `GET /api/v2/bridge/profiles`, `POST /api/v2/bridge/profiles/:id/unlock`, dan `GET /api/v2/bridge/profiles/:id/meta` (wajib `X-Profile-Token` bila profil berkunci PIN).
+  - Admin (wajib `X-Admin-Token`): `POST /api/v2/admin/bridge/profiles`, `PUT /api/v2/admin/bridge/profiles/:id`, `DELETE /api/v2/admin/bridge/profiles/:id`, `POST /api/v2/admin/bridge/profiles/:id/test`, serta bidang `bridge_profiles` pada `GET /api/v2/admin/ai/overview`.
+- **Alur Bridge API v1, Hybrid Seamless & Anti-Halusinasi (`src/bridge.rs`, `src/v2_api.rs`)**:
+  - **Kirim & Idempotency**: menggunakan `POST /api/bridge/v1/logs` (Bugar) dan `POST /api/bridge/v1/transactions` (DompetMungil) dengan header `X-Bridge-Token` dan `Idempotency-Key: <draft.id>`. Mode legacy (`/api/sync` + PIN / login sementara) tetap dipertahankan bila token profil kosong.
+  - **Konteks Baca Zero-ID**: `fetch_bridge_read_context` mengambil ringkasan baca saja dari `/api/bridge/v1/summary`, `/accounts`, dan `/categories` saat pesan meminta progres/kalori/saldo tanpa mengirimkan nama maupun PII. Nama profil dan label akun juga otomatis disensor ke `[USER]` oleh `mask_pii`.
+  - **Konfirmasi Hybrid**: jika belum ada draft `PENDING` untuk profil aktif, chat selalu membuat Kartu Verifikasi `PENDING` terlebih dahulu melalui tag terstruktur `<bh_drafts>[...]</bh_drafts>` (fallback regex lokal untuk `food`, `workout`, `cardio`, `body_metric`, `habit` dengan default air putih `250 ml`, dan transaksi DompetMungil). Bila draft `PENDING` sudah ada, pengguna dapat menekan **Konfirmasi & Simpan** (1 klik) atau membalas persetujuan di chat sehingga backend mengeksekusi HTTP Bridge langsung (0 token AI).
+  - **Anti-Halusinasi**: `enforce_anti_hallucination_reply` menulis ulang klaim tersimpan palsu apabila backend belum mengeksekusi konfirmasi HTTP `2xx`.
+- **Perbaikan `9router-go` & UI Reload (`catalog.json`, `deploy/install.sh`, `src/ai_engine.rs`, `OfficeWorkspace.tsx`, `ChatOverlay.tsx`)**:
+  - `DATA_DIR=/var/lib/9router` disamakan di `catalog.json` dan `deploy/install.sh` untuk menghindari split database SQLite.
+  - `probe_router_models` menolak karakter sensor `•` (HTTP `400`) dan menampilkan ringkasan body error HTTP `401`/`403` asli.
+  - `OfficeWorkspace.tsx` memakai `key={`${session.slug}-${session.reloadNonce ?? 0}`}` pada `<iframe>` agar tombol **Lihat di Bugar** / **Lihat di DompetMungil** langsung memuat ulang tampilan terbaru.
+
 ## 1. Skema Arsitektur Sistem
 
 ```mermaid

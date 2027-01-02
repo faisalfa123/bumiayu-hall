@@ -108,7 +108,7 @@ bumiayu-hall-tui
 | --- | --- | --- |
 | Uji Koneksi menampilkan `0 model` atau `daftar /v1/models masih kosong` | API key `9router-go` sudah benar, tetapi belum ada provider gratis yang dihubungkan di dashboard `9router-go`. | Buka dashboard `9router-go`, sambungkan minimal 1 provider gratis (Groq/Gemini/OpenRouter `:free`), lalu klik **Uji Koneksi Endpoint** ulang. |
 | Error terakhir: `HTTP 400` atau `HTTP 404: model not found` | Pada v2.2.01, `model_id` default `free/auto` dikirim mentah ke `9router-go`, atau kode model salah ketik. | Update ke **v2.2.02**, atau pada v2.2.01 ganti `model_id` model utama menjadi persis seperti `data[].id` dari `/v1/models` (mis. `groq/llama-3.1-8b-instant`). |
-| Uji Koneksi menampilkan `HTTP 401` / `403` | API key belum disimpan, salah salin, atau sudah dihapus/dibatasi di dashboard `9router-go`. | Buat ulang API key di dashboard `9router-go`, tempel ke kolom **API Key Gateway**, klik **Simpan Pengaturan AI**, lalu uji lagi. |
+| Uji Koneksi menampilkan `HTTP 401` / `403` | API key belum disimpan, salah salin (termasuk tersalin karakter sensor `•`), atau ada dua database SQLite `9router-go` terpisah (`/var/lib/9router` vs `/var/lib/9router-go`). | Pastikan service `9router-go` memakai `DATA_DIR=/var/lib/9router` (default baru mulai v2.2.03 di `catalog.json` dan `deploy/install.sh`), klik ikon mata untuk memeriksa key asli tanpa karakter `•`, klik **Simpan Pengaturan AI**, lalu uji ulang. |
 | Uji Koneksi menampilkan `Endpoint belum terjangkau` | Service `bumiayu-9router.service` mati, atau alamat endpoint salah port (`20130` vs `20128`). | Periksa dengan `sudo systemctl status bumiayu-9router.service` (atau `bumiayu-9routerx.service` untuk port `20128`). |
 | Uji Koneksi menampilkan `HTTP 404` pada `/models` | Alamat endpoint lupa memakai akhiran `/v1`. | Gunakan `http://127.0.0.1:20130/v1` (atau `v2.2.02` yang otomatis menambahkan `/v1`). |
 | Konfigurasi sudah benar tetapi masih gagal selama beberapa detik | Model masuk masa cooldown akibat error percobaan sebelumnya. | Klik tombol **Reset Cooldown** di bagian **Urutan Fallback Model Gratis** (atau klik **Simpan Pengaturan AI** di v2.2.02). |
@@ -156,9 +156,32 @@ Satu kolom chat di halaman **Home** memiliki 3 fungsi otomatis tanpa perlu mengg
 
 1. **Buka Aplikasi Instan (0 Token AI):**
    Ketik nama aplikasi terdaftar seperti `senandung`, `bugar`, atau `dompetmungil`. Server mendeteksi secara lokal tanpa memanggil AI, lalu menampilkan kartu bergambar untuk menyalakan layanan otomatis (bila sedang mati) dan membukanya di dalam Mode Kantor.
-2. **Catat Lintas Aplikasi (Human-in-the-Loop):**
-   Tulis cerita singkat seperti `Tadi lari pagi 5 km 30 menit lalu beli sarapan bubur 18rb`. Bumiayu Hall menyiapkan **Kartu Verifikasi** terpisah untuk **Bugar** dan **DompetMungil**. Data hanya dikirim ke aplikasi tujuan setelah Anda menekan **Konfirmasi & Simpan** (kredensial PIN Bugar atau akun DompetMungil diminta sementara dan tidak disimpan di server).
+2. **Catat Lintas Aplikasi (Human-in-the-Loop & Hybrid Seamless, v2.2.03):**
+   Tulis cerita singkat seperti `Pagi ini saya sarapan mie chili oil 1 porsi dan minum air putih` atau `Tadi lari pagi 5 km 30 menit lalu beli sarapan bubur 18rb`. Bumiayu Hall menyiapkan **Kartu Verifikasi** terpisah (`Bugar` dan `DompetMungil`) lengkap dengan estimasi nutrisi AI (ditandai `Estimasi AI (bisa diedit)`) dan default `250 ml` untuk air putih tanpa volume.
+   - Jika **belum ada** draft `PENDING`, chat **selalu** menampilkan Kartu Verifikasi terlebih dahulu (termasuk bila Anda langsung menulis `"masukkan ke bugar"`). Guardrail anti-halusinasi mencegah AI mengklaim data sudah tersimpan sebelum backend benar-benar menerima respons HTTP `2xx`.
+   - Setelah Kartu Verifikasi `PENDING` muncul, Anda dapat mengklik tombol **Konfirmasi & Simpan** (1 klik tanpa login ulang bila token Bridge v1 aktif) **atau** membalas persetujuan di chat seperti `"okey masukkan ya ke bugar yah"` / `"ya simpan"`. Setelah tersimpan, klik **Lihat di Bugar** atau **Lihat di DompetMungil** untuk membuka dan memuat ulang iframe aplikasi.
 3. **Konsultasi Kesehatan Terjaga (Zero-ID + RAG FTS5):**
    Pertanyaan kesehatan diproses dengan sensor lokal PII (`[USER]`, `[TELP_1]`, `[EMAIL_1]`, `[ID_1]`, `[ALAMAT_1]`) sebelum dikirim keluar, disertai referensi kamus kesehatan SQLite FTS5, pencarian web ketat khusus 6 domain medis whitelist (`kemkes.go.id`, `who.int`, `cdc.gov`, `nhs.uk`, `mayoclinic.org`, `medlineplus.gov`), detektor tanda bahaya darurat (119 / IGD), dan disclaimer edukasi medis.
+
+## 7. Menghubungkan Bridge API v1 Bugar & DompetMungil (Multi-Profil Anti Salah Akun, v2.2.03)
+
+Mulai **v2.2.03**, Bumiayu Hall mendukung token **Bridge API v1 (`bhb_...`)** resmi dari **Bugar (`v0.1.7+`)** dan **DompetMungil (`V04.04.001+`)** dengan pemisahan profil agar beberapa akun dalam satu keluarga tidak saling tertimpa:
+
+1. **Buat Token Bridge di Aplikasi Target:**
+   - **Bugar**: buka menu **Pengaturan > Bridge API (Bumiayu Hall)**, buat token dengan scope `read` dan `write`, lalu salin nilai `bhb_...` (hanya ditampilkan sekali).
+   - **DompetMungil**: buka menu **Pengaturan > Bridge API (Bumiayu Hall)**, buat token dengan scope `read` dan `write`, lalu salin nilai `bhb_...` (hanya ditampilkan sekali).
+2. **Daftarkan Profil di Bumiayu Hall:**
+   - Buka **Pengaturan > Akses Administrator > Bridge & AI > Profil Bridge Multi-Akun (Anti Salah Akun)**.
+   - Isi **ID Profil** (mis. `faisal`), **Nama Profil**, **PIN Profil Opsional** (Argon2, disarankan bila perangkat dipakai bersama), tempel **Token Bridge Bugar** dan **Token Bridge DompetMungil** (tersimpan terenkripsi dengan `ChaCha20Poly1305` di `hall.db`, tidak pernah dikirim balik ke browser), lalu tekan **Simpan Profil**.
+   - Anda juga dapat mengisi **Label Akun** manual bila versi aplikasi target belum mengembalikan nama akun otomatis pada `/api/bridge/v1/health`.
+3. **Uji Koneksi & Pilih Dompet Default:**
+   - Tekan **Uji Bridge** pada kartu profil. Sistem memeriksa `GET /api/bridge/v1/health` beserta scope, serta mengambil daftar dompet dan kategori DompetMungil (bila memiliki scope `read`).
+   - Edit profil dan pilih **Dompet Default DompetMungil** bila ingin transaksi diarahkan ke dompet tertentu secara default.
+4. **Pilih Profil Aktif di Layar Chat AI:**
+   - Header **Asisten Bumiayu Hall** menampilkan dropdown **Profil Bridge Aktif** beserta tombol **Buka PIN** bila profil dikunci. Setiap draft yang dibuat mengunci `profile_id` dan menolak konfirmasi lintas profil (`HTTP 409`).
+   - Nama profil dan label akun juga otomatis disensor oleh **Zero-ID** menjadi `[USER]` sebelum pesan dikirim ke AI.
+   - Saat Anda menanyakan ringkasan kalori/latihan hari ini atau saldo/pengeluaran bulan ini, backend mengambil ringkasan **baca saja (Zero-ID)** dari `/api/bridge/v1/summary` bila token memiliki scope `read`.
+5. **Mode Cadangan (Legacy):**
+   - Jika profil belum memiliki token `bhb_...`, konfirmasi draft tetap berjalan dengan meminta PIN Bugar atau login DompetMungil sekali pakai (tidak disimpan di server).
 
 Catatan keamanan biaya: **Hard Free-Only Lock (Rp0)** selalu aktif. Model berbayar ditolak di level konfigurasi, database SQLite, dan sebelum request dikirim. Jika seluruh model gratis habis kuota atau error, chat berhenti dengan pesan ramah tanpa biaya apa pun.

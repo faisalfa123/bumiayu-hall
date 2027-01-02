@@ -1,17 +1,23 @@
-import { FormEvent, useEffect, useRef, useState } from 'react';
+import { FormEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   Check,
   ExternalLink,
+  Lock,
   Play,
   Send,
   Shield,
   Trash2,
+  Unlock,
+  UserCheck,
   X,
 } from 'lucide-react';
 import {
   AppLaunchCard,
+  BridgeAccountOption,
+  BridgeCategoryOption,
+  BridgeProfilePublicView,
   ChatApiResponse,
   ChatMessage,
   PendingDraft,
@@ -19,6 +25,8 @@ import {
 import { AppLogo } from './AppLogo';
 
 const SESSION_KEY = 'bumiayu_chat_session_v1';
+const ACTIVE_PROFILE_KEY = 'bumiayu_active_bridge_profile_v1';
+const PROFILE_TOKENS_KEY = 'bumiayu_bridge_profile_tokens_v1';
 
 interface ChatOverlayProps {
   open: boolean;
@@ -26,6 +34,7 @@ interface ChatOverlayProps {
   iconCacheBust?: number;
   onClose: () => void;
   onLaunchApp: (card: AppLaunchCard) => Promise<void>;
+  onOpenSavedApp?: (slug: string) => Promise<void>;
 }
 
 function loadSessionMessages(): ChatMessage[] {
@@ -39,15 +48,170 @@ function loadSessionMessages(): ChatMessage[] {
   }
 }
 
+function loadStoredProfileId(): string {
+  try {
+    return localStorage.getItem(ACTIVE_PROFILE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function loadStoredProfileTokens(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(PROFILE_TOKENS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function renderInlineMarkdown(text: string, keyPrefix: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const tokenRe = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let idx = 0;
+
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      nodes.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**')) {
+      nodes.push(
+        <strong key={`${keyPrefix}-b-${idx}`} className="font-semibold">
+          {token.slice(2, -2)}
+        </strong>
+      );
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      nodes.push(
+        <code
+          key={`${keyPrefix}-c-${idx}`}
+          className="px-1 py-0.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high font-mono text-[0.92em]"
+        >
+          {token.slice(1, -1)}
+        </code>
+      );
+    } else if (token.startsWith('*') && token.endsWith('*')) {
+      nodes.push(
+        <em key={`${keyPrefix}-i-${idx}`} className="italic">
+          {token.slice(1, -1)}
+        </em>
+      );
+    } else {
+      nodes.push(token);
+    }
+    lastIndex = tokenRe.lastIndex;
+    idx += 1;
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(text.slice(lastIndex));
+  }
+  return nodes;
+}
+
+function MarkdownText({ content }: { content: string }) {
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  const blocks: ReactNode[] = [];
+  let i = 0;
+  let blockIdx = 0;
+
+  while (i < lines.length) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) {
+      i += 1;
+      continue;
+    }
+
+    if (/^[-*]\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^[-*]\s+/, ''));
+        i += 1;
+      }
+      blocks.push(
+        <ul key={`ul-${blockIdx}`} className="list-disc list-inside space-y-1">
+          {items.map((item, j) => (
+            <li key={`uli-${blockIdx}-${j}`}>
+              {renderInlineMarkdown(item, `uli-${blockIdx}-${j}`)}
+            </li>
+          ))}
+        </ul>
+      );
+      blockIdx += 1;
+      continue;
+    }
+
+    if (/^\d+\.\s+/.test(trimmed)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^\d+\.\s+/, ''));
+        i += 1;
+      }
+      blocks.push(
+        <ol key={`ol-${blockIdx}`} className="list-decimal list-inside space-y-1">
+          {items.map((item, j) => (
+            <li key={`oli-${blockIdx}-${j}`}>
+              {renderInlineMarkdown(item, `oli-${blockIdx}-${j}`)}
+            </li>
+          ))}
+        </ol>
+      );
+      blockIdx += 1;
+      continue;
+    }
+
+    const paraLines: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() !== '' &&
+      !/^[-*]\s+/.test(lines[i].trim()) &&
+      !/^\d+\.\s+/.test(lines[i].trim())
+    ) {
+      paraLines.push(lines[i]);
+      i += 1;
+    }
+    blocks.push(
+      <p key={`p-${blockIdx}`} className="whitespace-pre-wrap leading-relaxed">
+        {paraLines.map((pl, j) => (
+          <span key={`pl-${blockIdx}-${j}`}>
+            {j > 0 && <br />}
+            {renderInlineMarkdown(pl, `pl-${blockIdx}-${j}`)}
+          </span>
+        ))}
+      </p>
+    );
+    blockIdx += 1;
+  }
+
+  return <div className="font-body text-body-md space-y-xs">{blocks}</div>;
+}
+
 function DraftVerificationCard({
   draft,
+  activeProfileId,
+  profileToken,
+  dmAccounts,
+  dmCategories,
   onUpdateDraft,
+  onRequireProfileUnlock,
+  onOpenSavedApp,
 }: {
   draft: PendingDraft;
+  activeProfileId: string;
+  profileToken: string;
+  dmAccounts: BridgeAccountOption[];
+  dmCategories: BridgeCategoryOption[];
   onUpdateDraft: (updated: PendingDraft) => void;
+  onRequireProfileUnlock: (profileId: string) => void;
+  onOpenSavedApp?: (slug: string) => Promise<void>;
 }) {
   const [submitting, setSubmitting] = useState(false);
-  const [feedback, setFeedback] = useState<string>('');
+  const [openingApp, setOpeningApp] = useState(false);
+  const [feedback, setFeedback] = useState<string>(draft.error_message || '');
   const [needsAuth, setNeedsAuth] = useState<'bugar_pin' | 'dompetmungil_login' | null>(
     null
   );
@@ -55,28 +219,50 @@ function DraftVerificationCard({
   const [dmUser, setDmUser] = useState('');
   const [dmPass, setDmPass] = useState('');
 
-  // Local editable values per target app
-  const [amountInput, setAmountInput] = useState(() =>
-    String(draft.payload?.amount ?? '')
+  // DompetMungil fields
+  const [txType, setTxType] = useState(() => String(draft.payload?.type ?? draft.draft_type ?? 'expense'));
+  const [amountInput, setAmountInput] = useState(() => String(draft.payload?.amount ?? ''));
+  const [noteInput, setNoteInput] = useState(() => String(draft.payload?.note ?? ''));
+  const [accountId, setAccountId] = useState(() => String(draft.payload?.account_id ?? ''));
+  const [categoryId, setCategoryId] = useState(() => String(draft.payload?.category_id ?? ''));
+
+  // Bugar food fields
+  const [foodName, setFoodName] = useState(() => String(draft.payload?.food_name ?? ''));
+  const [mealType, setMealType] = useState(() => String(draft.payload?.meal_type ?? 'snack'));
+  const [servingCount, setServingCount] = useState(() => String(draft.payload?.serving_count ?? '1'));
+  const [servingUnit, setServingUnit] = useState(() => String(draft.payload?.serving_unit ?? 'porsi'));
+  const [calories, setCalories] = useState(() => String(draft.payload?.calories ?? ''));
+  const [proteinG, setProteinG] = useState(() => String(draft.payload?.protein_g ?? ''));
+  const [carbsG, setCarbsG] = useState(() => String(draft.payload?.carbs_g ?? ''));
+  const [fatG, setFatG] = useState(() => String(draft.payload?.fat_g ?? ''));
+
+  // Bugar workout / cardio / body_metric / habit fields
+  const [routineName, setRoutineName] = useState(() => String(draft.payload?.routine_name ?? ''));
+  const [activityName, setActivityName] = useState(() =>
+    String(draft.payload?.activity_type ?? draft.payload?.activity ?? '')
   );
-  const [noteInput, setNoteInput] = useState(() =>
-    String(draft.payload?.note ?? '')
-  );
-  const [distanceInput, setDistanceInput] = useState(() =>
-    String(draft.payload?.distance_km ?? '')
-  );
+  const [workoutNotes, setWorkoutNotes] = useState(() => String(draft.payload?.notes ?? ''));
+  const [distanceInput, setDistanceInput] = useState(() => String(draft.payload?.distance_km ?? ''));
   const [durationInput, setDurationInput] = useState(() =>
     String(draft.payload?.duration_minutes ?? '')
   );
-  const [weightInput, setWeightInput] = useState(() =>
-    String(draft.payload?.weight_kg ?? '')
-  );
-  const [waterInput, setWaterInput] = useState(() =>
-    String(draft.payload?.water_ml ?? '')
-  );
+  const [weightInput, setWeightInput] = useState(() => String(draft.payload?.weight_kg ?? ''));
+  const [waterInput, setWaterInput] = useState(() => String(draft.payload?.water_ml ?? ''));
+  const [sleepHoursInput, setSleepHoursInput] = useState(() => {
+    if (draft.payload?.sleep_hours !== undefined && draft.payload?.sleep_hours !== null) {
+      return String(draft.payload.sleep_hours);
+    }
+    const mins = Number(draft.payload?.sleep_minutes ?? 0);
+    return mins > 0 ? String((mins / 60).toFixed(1)) : '';
+  });
 
   const isPending = draft.status === 'PENDING';
   const isConfirmed = draft.status === 'CONFIRMED';
+  const estimatedByAi = Boolean(draft.payload?.estimated_by_ai);
+
+  const filteredCategories = dmCategories.filter(
+    (c) => txType === 'transfer' || !c.category_type || c.category_type === txType
+  );
 
   const handleConfirm = async () => {
     setSubmitting(true);
@@ -84,10 +270,36 @@ function DraftVerificationCard({
     try {
       const edits: Record<string, unknown> = {};
       if (draft.target_app === 'dompetmungil') {
+        edits.type = txType;
         const amt = Number(amountInput);
         if (Number.isFinite(amt) && amt > 0) edits.amount = amt;
         if (noteInput.trim()) edits.note = noteInput.trim();
+        if (accountId.trim()) edits.account_id = accountId.trim();
+        if (categoryId.trim()) edits.category_id = categoryId.trim();
+      } else if (draft.draft_type === 'food') {
+        if (foodName.trim()) edits.food_name = foodName.trim();
+        edits.meal_type = mealType;
+        const sc = Number(servingCount);
+        if (Number.isFinite(sc) && sc > 0) edits.serving_count = sc;
+        if (servingUnit.trim()) edits.serving_unit = servingUnit.trim();
+        const cal = Number(calories);
+        if (Number.isFinite(cal) && cal >= 0) edits.calories = cal;
+        const p = Number(proteinG);
+        if (Number.isFinite(p) && p >= 0) edits.protein_g = p;
+        const c = Number(carbsG);
+        if (Number.isFinite(c) && c >= 0) edits.carbs_g = c;
+        const f = Number(fatG);
+        if (Number.isFinite(f) && f >= 0) edits.fat_g = f;
+      } else if (draft.draft_type === 'workout') {
+        if (routineName.trim()) edits.routine_name = routineName.trim();
+        const dur = Number(durationInput);
+        if (Number.isFinite(dur) && dur > 0) edits.duration_minutes = dur;
+        if (workoutNotes.trim()) edits.notes = workoutNotes.trim();
       } else if (draft.draft_type === 'cardio') {
+        if (activityName.trim()) {
+          edits.activity = activityName.trim();
+          edits.activity_type = activityName.trim();
+        }
         const dist = Number(distanceInput);
         const dur = Number(durationInput);
         if (Number.isFinite(dist) && dist >= 0) edits.distance_km = dist;
@@ -98,33 +310,57 @@ function DraftVerificationCard({
       } else if (draft.draft_type === 'habit') {
         const ml = Number(waterInput);
         if (Number.isFinite(ml) && ml > 0) edits.water_ml = ml;
+        const sh = Number(sleepHoursInput);
+        if (Number.isFinite(sh) && sh > 0) {
+          edits.sleep_hours = sh;
+          edits.sleep_minutes = Math.round(sh * 60);
+        }
       }
 
-      const body: Record<string, unknown> = { edits };
+      const body: Record<string, unknown> = {
+        edits,
+        profile_id: draft.profile_id || activeProfileId || undefined,
+      };
       if (draft.target_app === 'bugar' && bugarPin.trim()) {
         body.bugar_pin = bugarPin.trim();
       }
       if (draft.target_app === 'dompetmungil') {
         if (dmUser.trim()) body.dm_username = dmUser.trim();
         if (dmPass) body.dm_password = dmPass;
+        if (accountId.trim()) body.account_id = accountId.trim();
+        if (categoryId.trim()) body.category_id = categoryId.trim();
       }
+
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (profileToken) headers['X-Profile-Token'] = profileToken;
 
       const res = await fetch(
         `/api/v2/bridge/drafts/${encodeURIComponent(draft.id)}/confirm`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers,
           body: JSON.stringify(body),
         }
       );
       const data = await res.json();
+
+      if (res.status === 401 && data.needs_profile_unlock) {
+        setFeedback(data.message || 'Masukkan PIN profil untuk menyimpan draft ini.');
+        onRequireProfileUnlock(data.profile_id || draft.profile_id || activeProfileId);
+        return;
+      }
 
       if (res.ok && data.ok) {
         setNeedsAuth(null);
         setBugarPin('');
         setDmPass('');
         setFeedback(data.message || 'Berhasil disimpan.');
-        onUpdateDraft({ ...draft, status: 'CONFIRMED', error_message: '' });
+        onUpdateDraft({
+          ...draft,
+          payload: { ...draft.payload, ...edits },
+          status: 'CONFIRMED',
+          error_message: '',
+        });
       } else if (data.needs_auth === 'bugar_pin') {
         setNeedsAuth('bugar_pin');
         setFeedback(data.message || 'Masukkan PIN Bugar untuk menyimpan.');
@@ -159,6 +395,16 @@ function DraftVerificationCard({
     }
   };
 
+  const handleOpenSaved = async () => {
+    if (!onOpenSavedApp) return;
+    setOpeningApp(true);
+    try {
+      await onOpenSavedApp(draft.target_app);
+    } finally {
+      setOpeningApp(false);
+    }
+  };
+
   const badgeClass = isConfirmed
     ? 'bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary'
     : isPending
@@ -171,16 +417,29 @@ function DraftVerificationCard({
     ? 'Menunggu Verifikasi'
     : 'Dibatalkan';
 
+  const accountBadge = draft.account_label
+    ? draft.target_app === 'bugar'
+      ? `${draft.target_label} · Akun ${draft.account_label}`
+      : `${draft.target_label} · ${draft.account_label}`
+    : draft.target_label;
+
   const fieldCls =
     'w-full min-h-[44px] px-md py-xs rounded-sm bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline font-body text-body-md text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary dark:focus:border-dark-primary';
 
   return (
     <div className="cel-card bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline rounded-card p-md space-y-sm">
       <div className="flex items-start justify-between gap-sm">
-        <div className="min-w-0">
-          <p className="font-label text-label-sm text-light-secondary dark:text-dark-secondary">
-            {draft.target_label}
-          </p>
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-xs">
+            <span className="font-label text-label-sm text-light-secondary dark:text-dark-secondary">
+              {accountBadge}
+            </span>
+            {estimatedByAi && (
+              <span className="px-xs py-0.5 rounded-sm bg-light-surface-container-high dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Estimasi AI (bisa diedit)
+              </span>
+            )}
+          </div>
           <h4 className="font-card text-card-title text-light-on-surface dark:text-dark-on-surface">
             {draft.title}
           </h4>
@@ -202,6 +461,24 @@ function DraftVerificationCard({
             <>
               <div>
                 <label
+                  htmlFor={`draft-txtype-${draft.id}`}
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Jenis Transaksi
+                </label>
+                <select
+                  id={`draft-txtype-${draft.id}`}
+                  value={txType}
+                  onChange={(e) => setTxType(e.target.value)}
+                  className={fieldCls}
+                >
+                  <option value="expense">Pengeluaran</option>
+                  <option value="income">Pemasukan</option>
+                  <option value="transfer">Transfer</option>
+                </select>
+              </div>
+              <div>
+                <label
                   htmlFor={`draft-amt-${draft.id}`}
                   className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
                 >
@@ -216,7 +493,7 @@ function DraftVerificationCard({
                   className={fieldCls}
                 />
               </div>
-              <div>
+              <div className="sm:col-span-2">
                 <label
                   htmlFor={`draft-note-${draft.id}`}
                   className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
@@ -231,11 +508,255 @@ function DraftVerificationCard({
                   className={fieldCls}
                 />
               </div>
+              {dmAccounts.length > 0 && (
+                <div>
+                  <label
+                    htmlFor={`draft-acc-${draft.id}`}
+                    className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                  >
+                    Dompet / Rekening
+                  </label>
+                  <select
+                    id={`draft-acc-${draft.id}`}
+                    value={accountId}
+                    onChange={(e) => setAccountId(e.target.value)}
+                    className={fieldCls}
+                  >
+                    <option value="">Default profil</option>
+                    {dmAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              {filteredCategories.length > 0 && (
+                <div>
+                  <label
+                    htmlFor={`draft-cat-${draft.id}`}
+                    className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                  >
+                    Kategori
+                  </label>
+                  <select
+                    id={`draft-cat-${draft.id}`}
+                    value={categoryId}
+                    onChange={(e) => setCategoryId(e.target.value)}
+                    className={fieldCls}
+                  >
+                    <option value="">Otomatis</option>
+                    {filteredCategories.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </>
+          )}
+
+          {draft.target_app === 'bugar' && draft.draft_type === 'food' && (
+            <>
+              <div>
+                <label
+                  htmlFor={`draft-food-${draft.id}`}
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Nama Makanan
+                </label>
+                <input
+                  id={`draft-food-${draft.id}`}
+                  type="text"
+                  value={foodName}
+                  onChange={(e) => setFoodName(e.target.value)}
+                  className={fieldCls}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={`draft-meal-${draft.id}`}
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Waktu Makan
+                </label>
+                <select
+                  id={`draft-meal-${draft.id}`}
+                  value={mealType}
+                  onChange={(e) => setMealType(e.target.value)}
+                  className={fieldCls}
+                >
+                  <option value="breakfast">Sarapan</option>
+                  <option value="lunch">Makan Siang</option>
+                  <option value="dinner">Makan Malam</option>
+                  <option value="snack">Camilan</option>
+                </select>
+              </div>
+              <div>
+                <label
+                  htmlFor={`draft-sc-${draft.id}`}
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Jumlah Porsi
+                </label>
+                <input
+                  id={`draft-sc-${draft.id}`}
+                  type="number"
+                  step="0.5"
+                  value={servingCount}
+                  onChange={(e) => setServingCount(e.target.value)}
+                  className={fieldCls}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={`draft-su-${draft.id}`}
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Satuan Porsi
+                </label>
+                <input
+                  id={`draft-su-${draft.id}`}
+                  type="text"
+                  value={servingUnit}
+                  onChange={(e) => setServingUnit(e.target.value)}
+                  className={fieldCls}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={`draft-kcal-${draft.id}`}
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Kalori (kkal)
+                </label>
+                <input
+                  id={`draft-kcal-${draft.id}`}
+                  type="number"
+                  value={calories}
+                  onChange={(e) => setCalories(e.target.value)}
+                  className={fieldCls}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={`draft-prot-${draft.id}`}
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Protein (g)
+                </label>
+                <input
+                  id={`draft-prot-${draft.id}`}
+                  type="number"
+                  step="0.1"
+                  value={proteinG}
+                  onChange={(e) => setProteinG(e.target.value)}
+                  className={fieldCls}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={`draft-carb-${draft.id}`}
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Karbohidrat (g)
+                </label>
+                <input
+                  id={`draft-carb-${draft.id}`}
+                  type="number"
+                  step="0.1"
+                  value={carbsG}
+                  onChange={(e) => setCarbsG(e.target.value)}
+                  className={fieldCls}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={`draft-fat-${draft.id}`}
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Lemak (g)
+                </label>
+                <input
+                  id={`draft-fat-${draft.id}`}
+                  type="number"
+                  step="0.1"
+                  value={fatG}
+                  onChange={(e) => setFatG(e.target.value)}
+                  className={fieldCls}
+                />
+              </div>
+            </>
+          )}
+
+          {draft.target_app === 'bugar' && draft.draft_type === 'workout' && (
+            <>
+              <div>
+                <label
+                  htmlFor={`draft-routine-${draft.id}`}
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Nama Latihan
+                </label>
+                <input
+                  id={`draft-routine-${draft.id}`}
+                  type="text"
+                  value={routineName}
+                  onChange={(e) => setRoutineName(e.target.value)}
+                  className={fieldCls}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={`draft-wdur-${draft.id}`}
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Durasi (menit)
+                </label>
+                <input
+                  id={`draft-wdur-${draft.id}`}
+                  type="number"
+                  value={durationInput}
+                  onChange={(e) => setDurationInput(e.target.value)}
+                  className={fieldCls}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor={`draft-wnotes-${draft.id}`}
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Catatan Latihan
+                </label>
+                <input
+                  id={`draft-wnotes-${draft.id}`}
+                  type="text"
+                  value={workoutNotes}
+                  onChange={(e) => setWorkoutNotes(e.target.value)}
+                  className={fieldCls}
+                />
+              </div>
             </>
           )}
 
           {draft.target_app === 'bugar' && draft.draft_type === 'cardio' && (
             <>
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor={`draft-act-${draft.id}`}
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Aktivitas Kardio
+                </label>
+                <input
+                  id={`draft-act-${draft.id}`}
+                  type="text"
+                  value={activityName}
+                  onChange={(e) => setActivityName(e.target.value)}
+                  className={fieldCls}
+                />
+              </div>
               <div>
                 <label
                   htmlFor={`draft-dist-${draft.id}`}
@@ -290,21 +811,39 @@ function DraftVerificationCard({
           )}
 
           {draft.target_app === 'bugar' && draft.draft_type === 'habit' && (
-            <div>
-              <label
-                htmlFor={`draft-water-${draft.id}`}
-                className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
-              >
-                Air Minum (ml)
-              </label>
-              <input
-                id={`draft-water-${draft.id}`}
-                type="number"
-                value={waterInput}
-                onChange={(e) => setWaterInput(e.target.value)}
-                className={fieldCls}
-              />
-            </div>
+            <>
+              <div>
+                <label
+                  htmlFor={`draft-water-${draft.id}`}
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Air Minum (ml)
+                </label>
+                <input
+                  id={`draft-water-${draft.id}`}
+                  type="number"
+                  value={waterInput}
+                  onChange={(e) => setWaterInput(e.target.value)}
+                  className={fieldCls}
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor={`draft-sleep-${draft.id}`}
+                  className="block font-label text-label-sm text-light-on-surface-variant dark:text-dark-on-surface-variant mb-xs"
+                >
+                  Durasi Tidur (jam)
+                </label>
+                <input
+                  id={`draft-sleep-${draft.id}`}
+                  type="number"
+                  step="0.5"
+                  value={sleepHoursInput}
+                  onChange={(e) => setSleepHoursInput(e.target.value)}
+                  className={fieldCls}
+                />
+              </div>
+            </>
           )}
         </div>
       )}
@@ -407,6 +946,26 @@ function DraftVerificationCard({
           </button>
         </div>
       )}
+
+      {isConfirmed && onOpenSavedApp && (
+        <div className="pt-xs">
+          <button
+            type="button"
+            disabled={openingApp}
+            onClick={handleOpenSaved}
+            className="ios-tap inline-flex items-center justify-center gap-xs min-h-[44px] px-md py-xs rounded-sm bg-light-surface dark:bg-dark-surface border border-light-primary dark:border-dark-primary font-label text-label-sm text-light-primary dark:text-dark-primary disabled:opacity-60"
+          >
+            <ExternalLink className="w-4 h-4" aria-hidden="true" />
+            <span>
+              {openingApp
+                ? 'Membuka...'
+                : draft.target_app === 'dompetmungil'
+                ? 'Lihat di DompetMungil'
+                : 'Lihat di Bugar'}
+            </span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -417,6 +976,7 @@ export function ChatOverlay({
   iconCacheBust,
   onClose,
   onLaunchApp,
+  onOpenSavedApp,
 }: ChatOverlayProps) {
   const [messages, setMessages] = useState<ChatMessage[]>(loadSessionMessages);
   const [input, setInput] = useState('');
@@ -427,8 +987,74 @@ export function ChatOverlay({
   const [zeroIdActive, setZeroIdActive] = useState<boolean>(true);
   const [rendered, setRendered] = useState<boolean>(open);
   const [closing, setClosing] = useState<boolean>(false);
+
+  // Multi-profile Bridge v1 state
+  const [profiles, setProfiles] = useState<BridgeProfilePublicView[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<string>(loadStoredProfileId);
+  const [profileTokens, setProfileTokens] = useState<Record<string, string>>(
+    loadStoredProfileTokens
+  );
+  const [dmAccounts, setDmAccounts] = useState<BridgeAccountOption[]>([]);
+  const [dmCategories, setDmCategories] = useState<BridgeCategoryOption[]>([]);
+  const [unlockModalProfileId, setUnlockModalProfileId] = useState<string | null>(null);
+  const [unlockPin, setUnlockPin] = useState('');
+  const [unlockError, setUnlockError] = useState('');
+  const [unlockLoading, setUnlockLoading] = useState(false);
+  const [pendingRetryText, setPendingRetryText] = useState<string | null>(null);
+
   const inputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const pinInputRef = useRef<HTMLInputElement>(null);
+
+  const persistProfileId = useCallback((id: string) => {
+    setActiveProfileId(id);
+    try {
+      localStorage.setItem(ACTIVE_PROFILE_KEY, id);
+    } catch {}
+  }, []);
+
+  const persistProfileToken = useCallback((id: string, token: string) => {
+    setProfileTokens((prev) => {
+      const next = { ...prev, [id]: token };
+      try {
+        localStorage.setItem(PROFILE_TOKENS_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  const loadProfileMeta = useCallback(
+    async (profileId: string, tokenOverride?: string) => {
+      if (!profileId) {
+        setDmAccounts([]);
+        setDmCategories([]);
+        return;
+      }
+      const tok = tokenOverride ?? profileTokens[profileId] ?? '';
+      try {
+        const res = await fetch(
+          `/api/v2/bridge/profiles/${encodeURIComponent(profileId)}/meta`,
+          {
+            headers: tok ? { 'X-Profile-Token': tok } : {},
+          }
+        );
+        if (res.status === 401) {
+          const d = await res.json().catch(() => ({}));
+          if (d.needs_profile_unlock) {
+            setDmAccounts([]);
+            setDmCategories([]);
+          }
+          return;
+        }
+        if (res.ok) {
+          const d = await res.json();
+          setDmAccounts(Array.isArray(d.accounts) ? d.accounts : []);
+          setDmCategories(Array.isArray(d.categories) ? d.categories : []);
+        }
+      } catch {}
+    },
+    [profileTokens]
+  );
 
   useEffect(() => {
     if (open) {
@@ -463,20 +1089,55 @@ export function ChatOverlay({
         setStatusLabel('Offline');
         setReadyFlag(false);
       });
+
+    fetch('/api/v2/bridge/profiles')
+      .then((r) => r.json())
+      .then((d) => {
+        const list: BridgeProfilePublicView[] = Array.isArray(d.profiles) ? d.profiles : [];
+        setProfiles(list);
+        if (list.length > 0) {
+          const stored = loadStoredProfileId();
+          const chosen =
+            list.find((p) => p.id === stored) ||
+            list.find((p) => p.is_default) ||
+            list[0];
+          if (chosen && chosen.id !== stored) {
+            persistProfileId(chosen.id);
+          }
+          if (chosen) {
+            loadProfileMeta(chosen.id);
+          }
+        }
+      })
+      .catch(() => {});
+
     const t = setTimeout(() => inputRef.current?.focus(), 60);
     return () => clearTimeout(t);
-  }, [open]);
+  }, [open, persistProfileId, loadProfileMeta]);
+
+  useEffect(() => {
+    if (unlockModalProfileId) {
+      const t = setTimeout(() => pinInputRef.current?.focus(), 50);
+      return () => clearTimeout(t);
+    }
+  }, [unlockModalProfileId]);
 
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        if (unlockModalProfileId) {
+          setUnlockModalProfileId(null);
+          setUnlockPin('');
+          setUnlockError('');
+        } else {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, unlockModalProfileId, onClose]);
 
   useEffect(() => {
     if (open) {
@@ -486,19 +1147,51 @@ export function ChatOverlay({
 
   if (!rendered) return null;
 
-  const sendMessageText = async (text: string) => {
+  const activeProfile = profiles.find((p) => p.id === activeProfileId) || null;
+  const activeProfileToken = activeProfileId ? profileTokens[activeProfileId] || '' : '';
+
+  const applyDraftUpdatesAcrossMessages = (updatedDrafts: PendingDraft[]) => {
+    if (updatedDrafts.length === 0) return;
+    const byId = new Map(updatedDrafts.map((d) => [d.id, d]));
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (!m.drafts || m.drafts.length === 0) return m;
+        let touched = false;
+        const nextDrafts = m.drafts.map((d) => {
+          const hit = byId.get(d.id);
+          if (hit) {
+            touched = true;
+            return { ...d, ...hit };
+          }
+          return d;
+        });
+        return touched ? { ...m, drafts: nextDrafts } : m;
+      })
+    );
+  };
+
+  const sendMessageText = async (
+    text: string,
+    opts?: { skipUserBubble?: boolean; tokenOverride?: string; profileOverride?: string }
+  ) => {
     const trimmed = text.trim();
     if (!trimmed || sending) return;
 
-    const userMsg: ChatMessage = {
-      id: `u_${Date.now()}`,
-      role: 'user',
-      content: trimmed,
-      ts: Date.now(),
-    };
-    const nextHistory = [...messages, userMsg];
-    setMessages(nextHistory);
-    setInput('');
+    const pid = opts?.profileOverride ?? activeProfileId;
+    const ptok = opts?.tokenOverride ?? (pid ? profileTokens[pid] || '' : '');
+
+    let nextHistory = messages;
+    if (!opts?.skipUserBubble) {
+      const userMsg: ChatMessage = {
+        id: `u_${Date.now()}`,
+        role: 'user',
+        content: trimmed,
+        ts: Date.now(),
+      };
+      nextHistory = [...messages, userMsg];
+      setMessages(nextHistory);
+      setInput('');
+    }
     setSending(true);
 
     try {
@@ -506,16 +1199,28 @@ export function ChatOverlay({
         .slice(-8)
         .filter((m) => !m.error)
         .map((m) => ({ role: m.role, content: m.content }));
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (ptok) headers['X-Profile-Token'] = ptok;
+
       const res = await fetch('/api/v2/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           message: trimmed,
           profile_name: userName,
+          profile_id: pid || undefined,
           history: historyPayload,
         }),
       });
       const data: ChatApiResponse = await res.json();
+
+      if (res.status === 401 && data.needs_profile_unlock) {
+        setPendingRetryText(trimmed);
+        setUnlockModalProfileId(data.profile_id || pid);
+        setUnlockError(data.message || 'Masukkan PIN profil untuk melanjutkan.');
+        return;
+      }
+
       if (!res.ok && !data.reply) {
         throw new Error(`HTTP ${res.status}`);
       }
@@ -523,12 +1228,18 @@ export function ChatOverlay({
         setStatusLabel(data.status_label);
         setReadyFlag(data.status_label === 'Siap');
       }
+
+      const incomingDrafts = data.drafts ?? [];
+      if (data.confirmed_now && incomingDrafts.length > 0) {
+        applyDraftUpdatesAcrossMessages(incomingDrafts);
+      }
+
       const assistantMsg: ChatMessage = {
         id: `a_${Date.now()}`,
         role: 'assistant',
         content: data.reply || 'Tidak ada respons.',
         app_card: data.app_card ?? null,
-        drafts: data.drafts ?? [],
+        drafts: incomingDrafts,
         red_flag: data.red_flag ?? null,
         citations: data.citations ?? [],
         disclaimer: data.disclaimer ?? null,
@@ -550,6 +1261,59 @@ export function ChatOverlay({
       ]);
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleUnlockSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!unlockModalProfileId || !unlockPin.trim()) return;
+    setUnlockLoading(true);
+    setUnlockError('');
+    try {
+      const res = await fetch(
+        `/api/v2/bridge/profiles/${encodeURIComponent(unlockModalProfileId)}/unlock`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin: unlockPin.trim() }),
+        }
+      );
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        const tok = String(data.profile_token || '');
+        if (tok) persistProfileToken(unlockModalProfileId, tok);
+        const retryText = pendingRetryText;
+        const unlockedId = unlockModalProfileId;
+        setUnlockModalProfileId(null);
+        setUnlockPin('');
+        setPendingRetryText(null);
+        await loadProfileMeta(unlockedId, tok);
+        if (retryText) {
+          await sendMessageText(retryText, {
+            skipUserBubble: true,
+            tokenOverride: tok,
+            profileOverride: unlockedId,
+          });
+        }
+      } else {
+        setUnlockError(data.message || 'PIN profil salah.');
+      }
+    } catch {
+      setUnlockError('Gagal menghubungi server untuk membuka profil.');
+    } finally {
+      setUnlockLoading(false);
+    }
+  };
+
+  const handleSelectProfile = (pid: string) => {
+    persistProfileId(pid);
+    const target = profiles.find((p) => p.id === pid);
+    if (target?.has_pin && !profileTokens[pid]) {
+      setPendingRetryText(null);
+      setUnlockError('');
+      setUnlockModalProfileId(pid);
+    } else {
+      loadProfileMeta(pid);
     }
   };
 
@@ -586,6 +1350,10 @@ export function ChatOverlay({
     } catch {}
   };
 
+  const unlockProfileObj = unlockModalProfileId
+    ? profiles.find((p) => p.id === unlockModalProfileId)
+    : null;
+
   return (
     <div
       role="dialog"
@@ -595,7 +1363,7 @@ export function ChatOverlay({
         closing ? 'animate-ios-sheet-out pointer-events-none' : 'animate-ios-sheet-in'
       } fixed inset-0 z-40 flex flex-col bg-light-surface dark:bg-dark-surface pt-[calc(env(safe-area-inset-top)+8px)] pb-[calc(env(safe-area-inset-bottom)+12px)] pl-[calc(env(safe-area-inset-left)+16px)] pr-[calc(env(safe-area-inset-right)+16px)]`}
     >
-      <header className="w-full max-w-2xl mx-auto flex items-center justify-between gap-sm pb-md border-b border-light-outline-variant dark:border-dark-outline-variant">
+      <header className="w-full max-w-2xl mx-auto flex items-center justify-between gap-sm pb-sm border-b border-light-outline-variant dark:border-dark-outline-variant">
         <div className="flex items-center gap-sm min-w-0">
           <button
             type="button"
@@ -647,6 +1415,69 @@ export function ChatOverlay({
         </button>
       </header>
 
+      {profiles.length > 0 && (
+        <div
+          aria-label="Pemilih profil akun Bridge"
+          className="w-full max-w-2xl mx-auto py-xs border-b border-light-outline-variant dark:border-dark-outline-variant flex flex-wrap items-center justify-between gap-xs"
+        >
+          <div className="flex items-center gap-xs min-w-0 flex-1">
+            <UserCheck
+              className="w-4 h-4 shrink-0 text-light-primary dark:text-dark-primary"
+              aria-hidden="true"
+            />
+            <label htmlFor="chat-profile-select" className="sr-only">
+              Pilih profil Bridge aktif
+            </label>
+            <select
+              id="chat-profile-select"
+              value={activeProfileId}
+              onChange={(e) => handleSelectProfile(e.target.value)}
+              className="min-h-[44px] max-w-full flex-1 px-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline dark:border-dark-outline font-label text-label-sm text-light-on-surface dark:text-dark-on-surface"
+            >
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.display_name}
+                  {p.bugar_connected ? ' | Bugar' : ''}
+                  {p.dm_connected ? ' | DompetMungil' : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+          {activeProfile && (
+            <div className="flex items-center gap-xs shrink-0">
+              {activeProfile.has_pin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingRetryText(null);
+                    setUnlockError('');
+                    setUnlockModalProfileId(activeProfile.id);
+                  }}
+                  aria-label={
+                    activeProfileToken
+                      ? 'Profil terbuka (klik untuk ganti/kunci ulang)'
+                      : 'Buka kunci PIN profil'
+                  }
+                  className="ios-tap inline-flex items-center gap-1 min-h-[44px] px-sm rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-label text-label-sm"
+                >
+                  {activeProfileToken ? (
+                    <>
+                      <Unlock className="w-3.5 h-3.5 text-light-primary dark:text-dark-primary" aria-hidden="true" />
+                      <span>Terbuka</span>
+                    </>
+                  ) : (
+                    <>
+                      <Lock className="w-3.5 h-3.5 text-light-tertiary dark:text-dark-tertiary" aria-hidden="true" />
+                      <span>Buka PIN</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       <main className="flex-1 w-full max-w-2xl mx-auto overflow-y-auto py-md space-y-md">
         {!readyFlag && statusLabel === 'Belum Terhubung' && (
           <div
@@ -668,13 +1499,13 @@ export function ChatOverlay({
               Satu percakapan untuk membuka aplikasi, mencatat, dan tanya kesehatan
             </h3>
             <p className="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant">
-              Riwayat chat hanya tersimpan sementara di sesi browser ini dan data pribadi sensitif disensor lokal sebelum diproses.
+              Riwayat chat hanya tersimpan sementara di sesi browser ini dan data pribadi sensitif disensor lokal sebelum diproses. Catatan tidak akan dikirim ke Bugar atau DompetMungil sebelum Anda mengonfirmasi Kartu Verifikasi.
             </p>
             <div className="flex flex-col gap-sm">
               {[
                 'senandung',
+                'Pagi ini saya sarapan mie chili oil 1 porsi dan minum air putih',
                 'Tadi lari pagi 5 km 30 menit lalu beli sarapan bubur 18rb',
-                'Bagaimana cara mencegah dehidrasi saat olahraga?',
               ].map((example) => (
                 <button
                   key={example}
@@ -718,9 +1549,13 @@ export function ChatOverlay({
                 </div>
               )}
 
-              <p className="font-body text-body-md whitespace-pre-wrap leading-relaxed">
-                {msg.content}
-              </p>
+              {msg.role === 'assistant' ? (
+                <MarkdownText content={msg.content} />
+              ) : (
+                <p className="font-body text-body-md whitespace-pre-wrap leading-relaxed">
+                  {msg.content}
+                </p>
+              )}
 
               {msg.role === 'assistant' &&
                 msg.redactions_count !== undefined &&
@@ -817,7 +1652,21 @@ export function ChatOverlay({
                   <DraftVerificationCard
                     key={draft.id}
                     draft={draft}
+                    activeProfileId={activeProfileId}
+                    profileToken={
+                      draft.profile_id
+                        ? profileTokens[draft.profile_id] || ''
+                        : activeProfileToken
+                    }
+                    dmAccounts={dmAccounts}
+                    dmCategories={dmCategories}
                     onUpdateDraft={(updated) => handleUpdateDraft(msg.id, updated)}
+                    onRequireProfileUnlock={(pid) => {
+                      setPendingRetryText(null);
+                      setUnlockError('');
+                      setUnlockModalProfileId(pid);
+                    }}
+                    onOpenSavedApp={onOpenSavedApp}
                   />
                 ))}
               </div>
@@ -860,6 +1709,94 @@ export function ChatOverlay({
           <Send className="w-4 h-4" aria-hidden="true" />
         </button>
       </form>
+
+      {unlockModalProfileId && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="unlock-profile-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-lg bg-black/60"
+        >
+          <form
+            onSubmit={handleUnlockSubmit}
+            className="animate-ios-modal-in w-full max-w-sm cel-card bg-light-surface dark:bg-dark-surface border border-light-outline dark:border-dark-outline rounded-card p-lg space-y-md"
+          >
+            <div className="flex items-start justify-between gap-sm">
+              <h3
+                id="unlock-profile-title"
+                className="font-title text-header-title text-light-on-surface dark:text-dark-on-surface"
+              >
+                Buka Profil {unlockProfileObj?.display_name || unlockModalProfileId}
+              </h3>
+              <button
+                type="button"
+                aria-label="Tutup dialog PIN profil"
+                onClick={() => {
+                  setUnlockModalProfileId(null);
+                  setUnlockPin('');
+                  setUnlockError('');
+                }}
+                className="ios-tap inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-sm text-light-on-surface-variant dark:text-dark-on-surface-variant"
+              >
+                <X className="w-5 h-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <p className="font-body text-card-subtitle text-light-on-surface-variant dark:text-dark-on-surface-variant">
+              Masukkan PIN untuk mengisolasi akses Bridge akun Bugar dan DompetMungil milik profil ini.
+            </p>
+
+            <div>
+              <label
+                htmlFor="unlock-profile-pin-input"
+                className="block font-label text-label-sm mb-xs"
+              >
+                PIN Profil
+              </label>
+              <input
+                ref={pinInputRef}
+                id="unlock-profile-pin-input"
+                type="password"
+                autoComplete="off"
+                value={unlockPin}
+                onChange={(e) => setUnlockPin(e.target.value)}
+                placeholder="Masukkan PIN profil"
+                className="w-full min-h-[44px] px-md py-xs rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-body text-body-md text-light-on-surface dark:text-dark-on-surface focus:outline-none focus:border-light-primary dark:focus:border-dark-primary"
+              />
+            </div>
+
+            {unlockError && (
+              <p
+                role="alert"
+                className="font-body text-card-subtitle text-light-danger dark:text-dark-danger"
+              >
+                {unlockError}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-sm">
+              <button
+                type="button"
+                onClick={() => {
+                  setUnlockModalProfileId(null);
+                  setUnlockPin('');
+                  setUnlockError('');
+                }}
+                className="ios-tap min-h-[44px] px-md rounded-sm bg-light-surface-container-low dark:bg-dark-surface-container border border-light-outline dark:border-dark-outline font-label text-label-sm"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={unlockLoading || !unlockPin.trim()}
+                className="ios-tap cel-card min-h-[44px] px-lg rounded-sm bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary font-label text-label-sm disabled:opacity-60"
+              >
+                {unlockLoading ? 'Memeriksa...' : 'Buka Profil'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

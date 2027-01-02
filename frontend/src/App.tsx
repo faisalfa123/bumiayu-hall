@@ -358,7 +358,7 @@ export default function App() {
     };
   };
 
-  const handleOpenApp = (tile: DashboardTile) => {
+  const handleOpenApp = (tile: DashboardTile, forceReload = false) => {
     const resolved = resolveAppUrl(tile, activeReverseProxy);
     const effectiveMode = tile.open_mode || defaultOpenMode || 'office';
     if (effectiveMode === 'new_tab') {
@@ -370,7 +370,13 @@ export default function App() {
     if (exists) {
       setOfficeSessions((prev) =>
         prev.map((s) =>
-          s.slug === tile.slug ? { ...s, lastFocusedAt: Date.now() } : s
+          s.slug === tile.slug
+            ? {
+                ...s,
+                lastFocusedAt: Date.now(),
+                reloadNonce: forceReload ? (s.reloadNonce ?? 0) + 1 : s.reloadNonce,
+              }
+            : s
         )
       );
       setFocusedOfficeSlug(tile.slug);
@@ -679,6 +685,43 @@ export default function App() {
         userName={userName}
         iconCacheBust={iconCacheBust}
         onClose={() => setChatOpen(false)}
+        onOpenSavedApp={async (slug: string) => {
+          try {
+            await fetch(`/api/v2/apps/${encodeURIComponent(slug)}/ensure-running`, {
+              method: 'POST',
+            });
+          } catch {}
+          setChatOpen(false);
+          const found = tiles.find(
+            (t) => t.slug.toLowerCase() === slug.toLowerCase()
+          );
+          if (found) {
+            handleOpenApp(found, true);
+          } else {
+            const catApp = catalog?.apps.find(
+              (a) => a.slug.toLowerCase() === slug.toLowerCase()
+            );
+            const synthetic: DashboardTile = {
+              id: `${slug}-saved`,
+              name: catApp?.name || (slug === 'dompetmungil' ? 'DompetMungil' : 'Bugar'),
+              slug,
+              target_url:
+                catApp
+                  ? `http://127.0.0.1:${catApp.port}`
+                  : slug === 'dompetmungil'
+                  ? 'http://127.0.0.1:1100'
+                  : 'http://127.0.0.1:8080',
+              icon: 'app',
+              color: catApp?.color || '#256041',
+              size: 'medium',
+              category: catApp?.category || 'Productivity',
+              open_mode: 'office',
+              managed_by: catApp?.managed_by || 'hall',
+              status: catApp?.running ? 'Live' : 'Stopped',
+            };
+            handleOpenApp(synthetic, true);
+          }
+        }}
         onLaunchApp={async (card: AppLaunchCard) => {
           try {
             await fetch(`/api/v2/apps/${encodeURIComponent(card.slug)}/ensure-running`, {

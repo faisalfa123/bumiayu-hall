@@ -149,6 +149,20 @@ pub async fn probe_router_models(
 ) -> RouterProbeResult {
     let base_norm = normalize_openai_base_url(router_base_url);
     let ep = format!("{base_norm}/models");
+    if let Some(k) = bearer_key {
+        if k.contains('\u{2022}') {
+            return RouterProbeResult {
+                endpoint: ep,
+                reachable: true,
+                auth_ok: false,
+                status_code: 400,
+                models: Vec::new(),
+                combo_models: Vec::new(),
+                message: "API key yang dimasukkan masih mengandung karakter sensor (•). Klik ikon mata di dashboard 9router untuk melihat teks asli, salin ulang, lalu simpan.".to_string(),
+            };
+        }
+    }
+
     let mut req = client
         .get(&ep)
         .timeout(Duration::from_millis(timeout_ms.max(200)));
@@ -179,36 +193,35 @@ pub async fn probe_router_models(
     let auth_ok = (200..300).contains(&code);
     let mut models = Vec::new();
     let mut combo_models = Vec::new();
+    let body_text = resp.text().await.unwrap_or_default();
 
     if auth_ok {
-        if let Ok(body) = resp.text().await {
-            if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
-                let arr_opt = parsed
-                    .get("data")
-                    .and_then(|v| v.as_array())
-                    .or_else(|| parsed.get("models").and_then(|v| v.as_array()));
-                if let Some(items) = arr_opt {
-                    for item in items {
-                        if models.len() >= 50 {
-                            break;
+        if let Ok(parsed) = serde_json::from_str::<Value>(&body_text) {
+            let arr_opt = parsed
+                .get("data")
+                .and_then(|v| v.as_array())
+                .or_else(|| parsed.get("models").and_then(|v| v.as_array()));
+            if let Some(items) = arr_opt {
+                for item in items {
+                    if models.len() >= 50 {
+                        break;
+                    }
+                    let id_opt = item
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(id) = id_opt {
+                        if !models.iter().any(|m: &String| m == id) {
+                            models.push(id.to_string());
                         }
-                        let id_opt = item
-                            .get("id")
+                        let is_combo = item
+                            .get("owned_by")
                             .and_then(|v| v.as_str())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty());
-                        if let Some(id) = id_opt {
-                            if !models.iter().any(|m: &String| m == id) {
-                                models.push(id.to_string());
-                            }
-                            let is_combo = item
-                                .get("owned_by")
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.eq_ignore_ascii_case("combo"))
-                                .unwrap_or(false);
-                            if is_combo && !combo_models.iter().any(|m: &String| m == id) {
-                                combo_models.push(id.to_string());
-                            }
+                            .map(|s| s.eq_ignore_ascii_case("combo"))
+                            .unwrap_or(false);
+                        if is_combo && !combo_models.iter().any(|m: &String| m == id) {
+                            combo_models.push(id.to_string());
                         }
                     }
                 }
@@ -224,10 +237,14 @@ pub async fn probe_router_models(
     } else if auth_ok {
         "Gateway aktif dan API key diterima, tetapi daftar /v1/models masih kosong. Hubungkan minimal 1 provider gratis di dashboard 9router.".to_string()
     } else if code == 401 || code == 403 {
-        "Gateway aktif, tetapi API key ditolak (HTTP 401/403). Periksa API key dari dashboard 9router.".to_string()
-    } else {
+        let detail = summarize_http_error_body(&body_text);
         format!(
-            "Gateway merespons HTTP {code}. Periksa alamat endpoint (harus berakhiran /v1) dan status service."
+            "Gateway aktif, tetapi API key ditolak (HTTP {code}: {detail}). Periksa API key dari dashboard 9router."
+        )
+    } else {
+        let detail = summarize_http_error_body(&body_text);
+        format!(
+            "Gateway merespons HTTP {code}: {detail}. Periksa alamat endpoint (harus berakhiran /v1) dan status service."
         )
     };
 

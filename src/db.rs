@@ -274,6 +274,117 @@ pub struct BridgeAppRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BridgeProfileRow {
+    pub id: String,
+    pub display_name: String,
+    pub pin_hash: String,
+    pub bugar_token_enc: String,
+    pub bugar_account_label: String,
+    pub bugar_scopes: Vec<String>,
+    pub dm_token_enc: String,
+    pub dm_account_label: String,
+    pub dm_default_account_id: String,
+    pub dm_default_account_name: String,
+    pub dm_scopes: Vec<String>,
+    pub is_default: bool,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BridgeProfileAdminView {
+    pub id: String,
+    pub display_name: String,
+    pub has_pin: bool,
+    pub bugar_token_set: bool,
+    pub bugar_account_label: String,
+    pub bugar_scopes: Vec<String>,
+    pub dm_token_set: bool,
+    pub dm_account_label: String,
+    pub dm_default_account_id: String,
+    pub dm_default_account_name: String,
+    pub dm_scopes: Vec<String>,
+    pub is_default: bool,
+    pub updated_at: i64,
+}
+
+impl From<&BridgeProfileRow> for BridgeProfileAdminView {
+    fn from(r: &BridgeProfileRow) -> Self {
+        Self {
+            id: r.id.clone(),
+            display_name: r.display_name.clone(),
+            has_pin: !r.pin_hash.trim().is_empty(),
+            bugar_token_set: !r.bugar_token_enc.trim().is_empty(),
+            bugar_account_label: r.bugar_account_label.clone(),
+            bugar_scopes: r.bugar_scopes.clone(),
+            dm_token_set: !r.dm_token_enc.trim().is_empty(),
+            dm_account_label: r.dm_account_label.clone(),
+            dm_default_account_id: r.dm_default_account_id.clone(),
+            dm_default_account_name: r.dm_default_account_name.clone(),
+            dm_scopes: r.dm_scopes.clone(),
+            is_default: r.is_default,
+            updated_at: r.updated_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BridgeProfilePublicView {
+    pub id: String,
+    pub display_name: String,
+    pub has_pin: bool,
+    pub bugar_connected: bool,
+    pub bugar_account_label: String,
+    pub dm_connected: bool,
+    pub dm_account_label: String,
+    pub dm_default_account_name: String,
+    pub is_default: bool,
+}
+
+impl From<&BridgeProfileRow> for BridgeProfilePublicView {
+    fn from(r: &BridgeProfileRow) -> Self {
+        Self {
+            id: r.id.clone(),
+            display_name: r.display_name.clone(),
+            has_pin: !r.pin_hash.trim().is_empty(),
+            bugar_connected: !r.bugar_token_enc.trim().is_empty(),
+            bugar_account_label: r.bugar_account_label.clone(),
+            dm_connected: !r.dm_token_enc.trim().is_empty(),
+            dm_account_label: r.dm_account_label.clone(),
+            dm_default_account_name: r.dm_default_account_name.clone(),
+            is_default: r.is_default,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UpsertBridgeProfileInput {
+    pub id: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub pin: Option<String>,
+    #[serde(default)]
+    pub clear_pin: Option<bool>,
+    #[serde(default)]
+    pub bugar_token: Option<String>,
+    #[serde(default)]
+    pub clear_bugar_token: Option<bool>,
+    #[serde(default)]
+    pub bugar_account_label: Option<String>,
+    #[serde(default)]
+    pub dm_token: Option<String>,
+    #[serde(default)]
+    pub clear_dm_token: Option<bool>,
+    #[serde(default)]
+    pub dm_account_label: Option<String>,
+    #[serde(default)]
+    pub dm_default_account_id: Option<String>,
+    #[serde(default)]
+    pub dm_default_account_name: Option<String>,
+    #[serde(default)]
+    pub is_default: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PendingDraftRow {
     pub id: String,
     pub target_app: String,
@@ -283,6 +394,8 @@ pub struct PendingDraftRow {
     pub payload_json: String,
     pub status: String,
     pub error_message: String,
+    pub profile_id: String,
+    pub account_label: String,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -511,6 +624,28 @@ impl HallDb {
                 label TEXT NOT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1
             );
+
+            CREATE TABLE IF NOT EXISTS bridge_profiles (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                pin_hash TEXT NOT NULL DEFAULT '',
+                bugar_token_enc TEXT NOT NULL DEFAULT '',
+                bugar_account_label TEXT NOT NULL DEFAULT '',
+                bugar_scopes TEXT NOT NULL DEFAULT '[]',
+                dm_token_enc TEXT NOT NULL DEFAULT '',
+                dm_account_label TEXT NOT NULL DEFAULT '',
+                dm_default_account_id TEXT NOT NULL DEFAULT '',
+                dm_default_account_name TEXT NOT NULL DEFAULT '',
+                dm_scopes TEXT NOT NULL DEFAULT '[]',
+                is_default INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS bridge_profile_sessions (
+                session_token TEXT PRIMARY KEY,
+                profile_id TEXT NOT NULL,
+                expires_at INTEGER NOT NULL
+            );
             "#,
         )
         .map_err(|e| format!("Gagal inisialisasi skema hall.db: {e}"))?;
@@ -520,6 +655,8 @@ impl HallDb {
             "ALTER TABLE ai_settings ADD COLUMN ai_engine_kind TEXT NOT NULL DEFAULT '9router_go'",
             "ALTER TABLE ai_settings ADD COLUMN ai_bind_mode TEXT NOT NULL DEFAULT 'local'",
             "ALTER TABLE ai_settings ADD COLUMN ai_bind_host TEXT NOT NULL DEFAULT '127.0.0.1'",
+            "ALTER TABLE pending_drafts ADD COLUMN profile_id TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE pending_drafts ADD COLUMN account_label TEXT NOT NULL DEFAULT ''",
         ];
         for sql in migrations {
             let _ = conn.execute(sql, []);
@@ -1366,11 +1503,368 @@ impl HallDb {
         Ok(())
     }
 
+    pub fn list_bridge_profiles(&self) -> Result<Vec<BridgeProfileRow>, String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, display_name, pin_hash, bugar_token_enc, bugar_account_label, bugar_scopes,
+                        dm_token_enc, dm_account_label, dm_default_account_id, dm_default_account_name,
+                        dm_scopes, is_default, updated_at
+                 FROM bridge_profiles
+                 ORDER BY is_default DESC, display_name ASC, id ASC",
+            )
+            .map_err(|e| format!("Gagal query bridge_profiles: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                let b_scopes_raw: String = r.get(5)?;
+                let d_scopes_raw: String = r.get(10)?;
+                Ok(BridgeProfileRow {
+                    id: r.get(0)?,
+                    display_name: r.get(1)?,
+                    pin_hash: r.get(2)?,
+                    bugar_token_enc: r.get(3)?,
+                    bugar_account_label: r.get(4)?,
+                    bugar_scopes: serde_json::from_str(&b_scopes_raw).unwrap_or_default(),
+                    dm_token_enc: r.get(6)?,
+                    dm_account_label: r.get(7)?,
+                    dm_default_account_id: r.get(8)?,
+                    dm_default_account_name: r.get(9)?,
+                    dm_scopes: serde_json::from_str(&d_scopes_raw).unwrap_or_default(),
+                    is_default: r.get::<_, i64>(11)? != 0,
+                    updated_at: r.get(12)?,
+                })
+            })
+            .map_err(|e| format!("Gagal membaca bridge_profiles: {e}"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("Decode bridge_profiles: {e}"))?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_bridge_profile(&self, id: &str) -> Result<Option<BridgeProfileRow>, String> {
+        let clean = id.trim().to_ascii_lowercase();
+        if clean.is_empty() {
+            return Ok(None);
+        }
+        Ok(self
+            .list_bridge_profiles()?
+            .into_iter()
+            .find(|p| p.id == clean))
+    }
+
+    pub fn get_default_bridge_profile(&self) -> Result<Option<BridgeProfileRow>, String> {
+        let list = self.list_bridge_profiles()?;
+        Ok(list
+            .iter()
+            .find(|p| p.is_default)
+            .cloned()
+            .or_else(|| list.into_iter().next()))
+    }
+
+    pub fn upsert_bridge_profile(
+        &self,
+        input: &UpsertBridgeProfileInput,
+    ) -> Result<BridgeProfileRow, String> {
+        let id = input.id.trim().to_ascii_lowercase();
+        if id.is_empty()
+            || id.len() > 48
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        {
+            return Err("ID profil hanya boleh huruf kecil, angka, '-', atau '_' (maks 48 karakter).".to_string());
+        }
+        let display_name = input.display_name.trim();
+        if display_name.is_empty() {
+            return Err("Nama profil wajib diisi.".to_string());
+        }
+        if let Some(ref bt) = input.bugar_token {
+            if bt.contains('\u{2022}') {
+                return Err("Token Bridge Bugar mengandung karakter sensor (•). Salin ulang token asli.".to_string());
+            }
+        }
+        if let Some(ref dt) = input.dm_token {
+            if dt.contains('\u{2022}') {
+                return Err("Token Bridge DompetMungil mengandung karakter sensor (•). Salin ulang token asli.".to_string());
+            }
+        }
+
+        let existing = self.get_bridge_profile(&id)?;
+        let existing_count = self.list_bridge_profiles()?.len();
+
+        let pin_hash = if input.clear_pin.unwrap_or(false) {
+            String::new()
+        } else if let Some(ref pin_raw) = input.pin {
+            let p = pin_raw.trim();
+            if p.is_empty() {
+                existing.as_ref().map(|e| e.pin_hash.clone()).unwrap_or_default()
+            } else if p.len() < 4 {
+                return Err("PIN profil minimal 4 karakter.".to_string());
+            } else {
+                crate::auth::hash_password(p)
+                    .map_err(|e| format!("Gagal mengenkripsi PIN profil: {e}"))?
+            }
+        } else {
+            existing.as_ref().map(|e| e.pin_hash.clone()).unwrap_or_default()
+        };
+
+        let bugar_token_enc = if input.clear_bugar_token.unwrap_or(false) {
+            String::new()
+        } else if let Some(ref tok) = input.bugar_token {
+            let t = tok.trim();
+            if t.is_empty() {
+                existing.as_ref().map(|e| e.bugar_token_enc.clone()).unwrap_or_default()
+            } else {
+                self.encrypt_secret(t)?
+            }
+        } else {
+            existing.as_ref().map(|e| e.bugar_token_enc.clone()).unwrap_or_default()
+        };
+
+        let dm_token_enc = if input.clear_dm_token.unwrap_or(false) {
+            String::new()
+        } else if let Some(ref tok) = input.dm_token {
+            let t = tok.trim();
+            if t.is_empty() {
+                existing.as_ref().map(|e| e.dm_token_enc.clone()).unwrap_or_default()
+            } else {
+                self.encrypt_secret(t)?
+            }
+        } else {
+            existing.as_ref().map(|e| e.dm_token_enc.clone()).unwrap_or_default()
+        };
+
+        let bugar_account_label = if input.clear_bugar_token.unwrap_or(false) {
+            String::new()
+        } else {
+            input
+                .bugar_account_label
+                .as_deref()
+                .map(str::trim)
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    existing
+                        .as_ref()
+                        .map(|e| e.bugar_account_label.clone())
+                        .unwrap_or_default()
+                })
+        };
+        let dm_account_label = if input.clear_dm_token.unwrap_or(false) {
+            String::new()
+        } else {
+            input
+                .dm_account_label
+                .as_deref()
+                .map(str::trim)
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    existing
+                        .as_ref()
+                        .map(|e| e.dm_account_label.clone())
+                        .unwrap_or_default()
+                })
+        };
+        let bugar_scopes = if input.clear_bugar_token.unwrap_or(false) {
+            Vec::new()
+        } else {
+            existing
+                .as_ref()
+                .map(|e| e.bugar_scopes.clone())
+                .unwrap_or_default()
+        };
+        let dm_scopes = if input.clear_dm_token.unwrap_or(false) {
+            Vec::new()
+        } else {
+            existing
+                .as_ref()
+                .map(|e| e.dm_scopes.clone())
+                .unwrap_or_default()
+        };
+        let dm_default_account_id = if input.clear_dm_token.unwrap_or(false) {
+            String::new()
+        } else {
+            input
+                .dm_default_account_id
+                .as_deref()
+                .map(str::trim)
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    existing
+                        .as_ref()
+                        .map(|e| e.dm_default_account_id.clone())
+                        .unwrap_or_default()
+                })
+        };
+        let dm_default_account_name = if input.clear_dm_token.unwrap_or(false) {
+            String::new()
+        } else {
+            input
+                .dm_default_account_name
+                .as_deref()
+                .map(str::trim)
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    existing
+                        .as_ref()
+                        .map(|e| e.dm_default_account_name.clone())
+                        .unwrap_or_default()
+                })
+        };
+
+        let is_default = input
+            .is_default
+            .unwrap_or_else(|| existing.as_ref().map(|e| e.is_default).unwrap_or(existing_count == 0));
+
+        let now = now_unix_i64();
+        let b_scopes_json = serde_json::to_string(&bugar_scopes).unwrap_or_else(|_| "[]".to_string());
+        let d_scopes_json = serde_json::to_string(&dm_scopes).unwrap_or_else(|_| "[]".to_string());
+
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        if is_default {
+            let _ = conn.execute("UPDATE bridge_profiles SET is_default = 0", []);
+        }
+        conn.execute(
+            "INSERT INTO bridge_profiles (
+                id, display_name, pin_hash, bugar_token_enc, bugar_account_label, bugar_scopes,
+                dm_token_enc, dm_account_label, dm_default_account_id, dm_default_account_name,
+                dm_scopes, is_default, updated_at
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT(id) DO UPDATE SET
+                 display_name = excluded.display_name,
+                 pin_hash = excluded.pin_hash,
+                 bugar_token_enc = excluded.bugar_token_enc,
+                 bugar_account_label = excluded.bugar_account_label,
+                 bugar_scopes = excluded.bugar_scopes,
+                 dm_token_enc = excluded.dm_token_enc,
+                 dm_account_label = excluded.dm_account_label,
+                 dm_default_account_id = excluded.dm_default_account_id,
+                 dm_default_account_name = excluded.dm_default_account_name,
+                 dm_scopes = excluded.dm_scopes,
+                 is_default = excluded.is_default,
+                 updated_at = excluded.updated_at",
+            params![
+                id,
+                display_name,
+                pin_hash,
+                bugar_token_enc,
+                bugar_account_label,
+                b_scopes_json,
+                dm_token_enc,
+                dm_account_label,
+                dm_default_account_id,
+                dm_default_account_name,
+                d_scopes_json,
+                if is_default { 1 } else { 0 },
+                now
+            ],
+        )
+        .map_err(|e| format!("Gagal menyimpan bridge_profile: {e}"))?;
+        drop(conn);
+
+        self.get_bridge_profile(&id)?
+            .ok_or_else(|| "Profil tidak ditemukan setelah disimpan.".to_string())
+    }
+
+    pub fn update_bridge_profile_probe(
+        &self,
+        id: &str,
+        app_slug: &str,
+        account_label: &str,
+        scopes: &[String],
+        dm_default_account_id_opt: Option<&str>,
+        dm_default_account_name_opt: Option<&str>,
+    ) -> Result<(), String> {
+        let scopes_json = serde_json::to_string(scopes).unwrap_or_else(|_| "[]".to_string());
+        let now = now_unix_i64();
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        if app_slug == "bugar" {
+            conn.execute(
+                "UPDATE bridge_profiles SET bugar_account_label = ?1, bugar_scopes = ?2, updated_at = ?3 WHERE id = ?4",
+                params![account_label.trim(), scopes_json, now, id.trim()],
+            )
+            .map_err(|e| format!("Gagal memperbarui hasil uji Bugar: {e}"))?;
+        } else if app_slug == "dompetmungil" {
+            if let (Some(acc_id), Some(acc_name)) = (dm_default_account_id_opt, dm_default_account_name_opt) {
+                conn.execute(
+                    "UPDATE bridge_profiles SET dm_account_label = ?1, dm_scopes = ?2, dm_default_account_id = ?3, dm_default_account_name = ?4, updated_at = ?5 WHERE id = ?6",
+                    params![account_label.trim(), scopes_json, acc_id.trim(), acc_name.trim(), now, id.trim()],
+                )
+                .map_err(|e| format!("Gagal memperbarui hasil uji DompetMungil: {e}"))?;
+            } else {
+                conn.execute(
+                    "UPDATE bridge_profiles SET dm_account_label = ?1, dm_scopes = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![account_label.trim(), scopes_json, now, id.trim()],
+                )
+                .map_err(|e| format!("Gagal memperbarui hasil uji DompetMungil: {e}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn delete_bridge_profile(&self, id: &str) -> Result<(), String> {
+        let clean = id.trim().to_ascii_lowercase();
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        conn.execute(
+            "DELETE FROM bridge_profile_sessions WHERE profile_id = ?1",
+            params![clean],
+        )
+        .map_err(|e| format!("Gagal menghapus sesi profil: {e}"))?;
+        conn.execute(
+            "DELETE FROM bridge_profiles WHERE id = ?1",
+            params![clean],
+        )
+        .map_err(|e| format!("Gagal menghapus profil bridge: {e}"))?;
+        Ok(())
+    }
+
+    pub fn create_profile_session(&self, profile_id: &str) -> Result<String, String> {
+        let token = crate::auth::generate_token();
+        let expires_at = now_unix_i64() + 30 * 86_400;
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        let _ = conn.execute(
+            "DELETE FROM bridge_profile_sessions WHERE expires_at < ?1",
+            params![now_unix_i64()],
+        );
+        conn.execute(
+            "INSERT INTO bridge_profile_sessions (session_token, profile_id, expires_at) VALUES (?1, ?2, ?3)",
+            params![token, profile_id.trim().to_ascii_lowercase(), expires_at],
+        )
+        .map_err(|e| format!("Gagal membuat sesi profil: {e}"))?;
+        Ok(token)
+    }
+
+    pub fn verify_profile_session(&self, profile_id: &str, session_token: &str) -> bool {
+        let tok = session_token.trim();
+        let pid = profile_id.trim().to_ascii_lowercase();
+        if tok.is_empty() || pid.is_empty() {
+            return false;
+        }
+        let Ok(conn) = self.conn.lock() else {
+            return false;
+        };
+        let now = now_unix_i64();
+        let found: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT profile_id, expires_at FROM bridge_profile_sessions WHERE session_token = ?1",
+                params![tok],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten();
+        match found {
+            Some((stored_pid, exp)) => stored_pid == pid && exp > now,
+            None => false,
+        }
+    }
+
     pub fn create_draft(&self, draft: &PendingDraftRow) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
         conn.execute(
-            "INSERT INTO pending_drafts (id, target_app, draft_type, title, summary, payload_json, status, error_message, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO pending_drafts (id, target_app, draft_type, title, summary, payload_json, status, error_message, profile_id, account_label, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 draft.id,
                 draft.target_app,
@@ -1380,6 +1874,8 @@ impl HallDb {
                 draft.payload_json,
                 draft.status,
                 draft.error_message,
+                draft.profile_id,
+                draft.account_label,
                 draft.created_at,
                 draft.updated_at
             ],
@@ -1391,7 +1887,7 @@ impl HallDb {
     pub fn get_draft(&self, id: &str) -> Result<Option<PendingDraftRow>, String> {
         let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
         conn.query_row(
-            "SELECT id, target_app, draft_type, title, summary, payload_json, status, error_message, created_at, updated_at
+            "SELECT id, target_app, draft_type, title, summary, payload_json, status, error_message, profile_id, account_label, created_at, updated_at
              FROM pending_drafts WHERE id = ?1",
             params![id.trim()],
             |r| {
@@ -1404,13 +1900,56 @@ impl HallDb {
                     payload_json: r.get(5)?,
                     status: r.get(6)?,
                     error_message: r.get(7)?,
-                    created_at: r.get(8)?,
-                    updated_at: r.get(9)?,
+                    profile_id: r.get(8)?,
+                    account_label: r.get(9)?,
+                    created_at: r.get(10)?,
+                    updated_at: r.get(11)?,
                 })
             },
         )
         .optional()
         .map_err(|e| format!("Gagal membaca draft: {e}"))
+    }
+
+    pub fn list_pending_drafts_for_profile(
+        &self,
+        profile_id: &str,
+        max_age_secs: i64,
+    ) -> Result<Vec<PendingDraftRow>, String> {
+        let cutoff = now_unix_i64() - max_age_secs.max(60);
+        let pid = profile_id.trim().to_ascii_lowercase();
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, target_app, draft_type, title, summary, payload_json, status, error_message, profile_id, account_label, created_at, updated_at
+                 FROM pending_drafts
+                 WHERE status = 'PENDING' AND profile_id = ?1 AND created_at >= ?2
+                 ORDER BY created_at ASC, id ASC",
+            )
+            .map_err(|e| format!("Gagal query pending drafts: {e}"))?;
+        let rows = stmt
+            .query_map(params![pid, cutoff], |r| {
+                Ok(PendingDraftRow {
+                    id: r.get(0)?,
+                    target_app: r.get(1)?,
+                    draft_type: r.get(2)?,
+                    title: r.get(3)?,
+                    summary: r.get(4)?,
+                    payload_json: r.get(5)?,
+                    status: r.get(6)?,
+                    error_message: r.get(7)?,
+                    profile_id: r.get(8)?,
+                    account_label: r.get(9)?,
+                    created_at: r.get(10)?,
+                    updated_at: r.get(11)?,
+                })
+            })
+            .map_err(|e| format!("Gagal membaca pending drafts: {e}"))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| format!("Decode pending draft: {e}"))?);
+        }
+        Ok(out)
     }
 
     pub fn update_draft_status(
@@ -1435,6 +1974,16 @@ impl HallDb {
             )
             .map_err(|e| format!("Gagal update status draft: {e}"))?;
         }
+        Ok(())
+    }
+
+    pub fn delete_draft(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|_| "DB lock gagal".to_string())?;
+        conn.execute(
+            "DELETE FROM pending_drafts WHERE id = ?1",
+            params![id.trim()],
+        )
+        .map_err(|e| format!("Gagal menghapus draft: {e}"))?;
         Ok(())
     }
 

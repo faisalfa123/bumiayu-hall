@@ -150,6 +150,15 @@ pub fn build_app(state: AppState) -> Router {
         .route("/api/v2/chat", post(v2_api::chat_handler))
         .route("/api/v2/bridge/drafts/:id/confirm", post(v2_api::confirm_draft_handler))
         .route("/api/v2/bridge/drafts/:id/cancel", post(v2_api::cancel_draft_handler))
+        .route("/api/v2/bridge/profiles", get(v2_api::bridge_profiles_public_handler))
+        .route(
+            "/api/v2/bridge/profiles/:id/unlock",
+            post(v2_api::bridge_profile_unlock_handler),
+        )
+        .route(
+            "/api/v2/bridge/profiles/:id/meta",
+            get(v2_api::bridge_profile_meta_handler),
+        )
         .route("/api/v2/admin/ai/overview", get(v2_api::admin_ai_overview_handler))
         .route(
             "/api/v2/admin/ai/settings",
@@ -183,6 +192,19 @@ pub fn build_app(state: AppState) -> Router {
         .route(
             "/api/v2/admin/bridge/apps/:slug",
             axum::routing::put(v2_api::admin_update_bridge_app_handler),
+        )
+        .route(
+            "/api/v2/admin/bridge/profiles",
+            post(v2_api::admin_upsert_bridge_profile_handler),
+        )
+        .route(
+            "/api/v2/admin/bridge/profiles/:id",
+            axum::routing::put(v2_api::admin_update_bridge_profile_handler)
+                .delete(v2_api::admin_delete_bridge_profile_handler),
+        )
+        .route(
+            "/api/v2/admin/bridge/profiles/:id/test",
+            post(v2_api::admin_test_bridge_profile_handler),
         )
         .route(
             "/api/v2/admin/privacy/test-mask",
@@ -2782,5 +2804,482 @@ mod tests {
             .unwrap();
         assert_eq!(m_after_save.cooldown_until, 0);
         assert_eq!(m_after_save.last_error, "");
+    }
+
+    #[tokio::test]
+    async fn test_v2203_bridge_v1_multiprofile_food_hybrid_and_antihallucination() {
+        use axum::extract::State as AxState;
+        use std::sync::{Arc as StdArc, Mutex as StdMutex};
+
+        #[derive(Clone, Default)]
+        struct MockState {
+            ai_turn: StdArc<StdMutex<u8>>,
+            last_ai_user_msg: StdArc<StdMutex<String>>,
+            bugar_logs_calls: StdArc<StdMutex<Vec<(String, String, serde_json::Value)>>>,
+            dm_tx_calls: StdArc<StdMutex<Vec<(String, String, serde_json::Value)>>>,
+        }
+
+        let mst = MockState::default();
+
+        // Mock AI router (returns false claim + <bh_drafts> on Turn 1 & Turn 3)
+        let mock_ai = Router::new()
+            .route(
+                "/v1/models",
+                get(|headers: axum::http::HeaderMap| async move {
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if auth != "Bearer real-router-key" {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(serde_json::json!({
+                                "error": { "message": "Invalid gateway key from mock 9router" }
+                            })),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "data": [{ "id": "groq/llama-3.1-8b-instant" }]
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(|AxState(st): AxState<MockState>, Json(payload): Json<serde_json::Value>| async move {
+                    let user_content = payload["messages"]
+                        .as_array()
+                        .and_then(|arr| arr.last())
+                        .and_then(|m| m["content"].as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    *st.last_ai_user_msg.lock().unwrap() = user_content;
+                    let mut turn = st.ai_turn.lock().unwrap();
+                    *turn += 1;
+                    let reply = if *turn == 1 {
+                        "Catatan sudah tersimpan di Bugar ya!\n<bh_drafts>[{\"target_app\":\"bugar\",\"draft_type\":\"food\",\"food_name\":\"Mie Chili Oil\",\"meal_type\":\"breakfast\",\"serving_count\":1,\"serving_unit\":\"porsi\",\"calories\":520,\"protein_g\":14,\"carbs_g\":62,\"fat_g\":24,\"estimated_by_ai\":true},{\"target_app\":\"bugar\",\"draft_type\":\"habit\",\"water_ml\":250}]</bh_drafts>"
+                    } else {
+                        "Catatan sudah saya masukkan ke Bugar!\n<bh_drafts>[{\"target_app\":\"bugar\",\"draft_type\":\"food\",\"food_name\":\"Nasi Uduk\",\"meal_type\":\"breakfast\",\"serving_count\":1,\"serving_unit\":\"porsi\",\"calories\":450,\"protein_g\":12,\"carbs_g\":58,\"fat_g\":18,\"estimated_by_ai\":true}]</bh_drafts>"
+                    };
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "choices": [{ "message": { "content": reply } }],
+                            "usage": { "prompt_tokens": 12, "completion_tokens": 20, "total_tokens": 32 }
+                        })),
+                    )
+                }),
+            )
+            .with_state(mst.clone());
+
+        // Mock Bugar Bridge API v1
+        let mock_bugar = Router::new()
+            .route(
+                "/api/bridge/v1/health",
+                get(|headers: axum::http::HeaderMap| async move {
+                    let tok = headers
+                        .get("x-bridge-token")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if tok != "bhb_bugar_a" && tok != "bhb_bugar_b" {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(serde_json::json!({ "ok": false, "message": "Invalid token" })),
+                        );
+                    }
+                    let acct = if tok == "bhb_bugar_a" { "Faisal" } else { "Istri" };
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "ok": true,
+                            "app": "bugar",
+                            "api_version": "1",
+                            "scopes": ["read", "write"],
+                            "account_name": acct
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/api/bridge/v1/summary",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "ok": true,
+                            "nutrition": { "total_calories": 0, "total_protein_g": 0, "count": 0 },
+                            "profile": { "target_calories": 2000 },
+                            "daily_habit": { "water_ml": 0 },
+                            "cardio_logs": [],
+                            "workout_logs": []
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/api/bridge/v1/logs",
+                post(|AxState(st): AxState<MockState>, headers: axum::http::HeaderMap, Json(body): Json<serde_json::Value>| async move {
+                    let tok = headers
+                        .get("x-bridge-token")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let idem = headers
+                        .get("idempotency-key")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    st.bugar_logs_calls.lock().unwrap().push((tok, idem, body));
+                    (
+                        StatusCode::CREATED,
+                        Json(serde_json::json!({ "ok": true, "idempotent_replay": false, "applied_count": 1 })),
+                    )
+                }),
+            )
+            .with_state(mst.clone());
+
+        // Mock DompetMungil Bridge API v1
+        let mock_dm = Router::new()
+            .route(
+                "/api/bridge/v1/health",
+                get(|headers: axum::http::HeaderMap| async move {
+                    let tok = headers
+                        .get("x-bridge-token")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    if tok != "bhb_dm_a" {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(serde_json::json!({ "ok": false, "message": "Invalid token" })),
+                        );
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "ok": true,
+                            "app": "dompetmungil",
+                            "api_version": "1",
+                            "scopes": ["read", "write"],
+                            "owner_username": "faisal"
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/api/bridge/v1/accounts",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "ok": true,
+                            "accounts": [{ "id": "acc_cash", "name": "Dompet Utama", "type": "cash", "balance": 250000 }]
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/api/bridge/v1/categories",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "ok": true,
+                            "categories": [{ "id": "cat_food", "name": "Makan", "type": "expense" }]
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/api/bridge/v1/summary",
+                get(|| async {
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "ok": true,
+                            "overview": { "total_balance": 250000, "month_income": 0, "month_expense": 0 }
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/api/bridge/v1/transactions",
+                post(|AxState(st): AxState<MockState>, headers: axum::http::HeaderMap, Json(body): Json<serde_json::Value>| async move {
+                    let tok = headers
+                        .get("x-bridge-token")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    let idem = headers
+                        .get("idempotency-key")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    st.dm_tx_calls.lock().unwrap().push((tok, idem, body));
+                    (
+                        StatusCode::CREATED,
+                        Json(serde_json::json!({ "ok": true, "id": "tx_1", "idempotent_replay": false })),
+                    )
+                }),
+            )
+            .with_state(mst.clone());
+
+        let ai_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ai_addr = ai_listener.local_addr().unwrap();
+        tokio::spawn(async move { let _ = axum::serve(ai_listener, mock_ai).await; });
+
+        let b_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let b_addr = b_listener.local_addr().unwrap();
+        tokio::spawn(async move { let _ = axum::serve(b_listener, mock_bugar).await; });
+
+        let d_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let d_addr = d_listener.local_addr().unwrap();
+        tokio::spawn(async move { let _ = axum::serve(d_listener, mock_dm).await; });
+
+        let (base, admin_token, _cfg, hall_db) = spawn_test_server_full().await;
+        let client = Client::new();
+
+        // Configure AI settings and bridge app URLs
+        client
+            .put(format!("{base}/api/v2/admin/ai/settings"))
+            .header("X-Admin-Token", &admin_token)
+            .json(&serde_json::json!({
+                "router_base_url": format!("http://{ai_addr}/v1"),
+                "router_api_key": "real-router-key",
+                "hybrid_direct_fallback": false,
+                "auto_switch_threshold_pct": 90,
+                "per_user_rpm_limit": 30,
+                "zero_id_enabled": true,
+                "medical_web_search_enabled": false,
+                "server_access_mode": "private",
+                "publish_domain": ""
+            }))
+            .send()
+            .await
+            .unwrap();
+        hall_db
+            .upsert_bridge_app(&db::BridgeAppRow {
+                slug: "bugar".to_string(),
+                display_name: "Bugar".to_string(),
+                app_type: "bugar".to_string(),
+                local_url: format!("http://{b_addr}"),
+                enabled: true,
+                aliases: "bugar".to_string(),
+            })
+            .unwrap();
+        hall_db
+            .upsert_bridge_app(&db::BridgeAppRow {
+                slug: "dompetmungil".to_string(),
+                display_name: "DompetMungil".to_string(),
+                app_type: "dompetmungil".to_string(),
+                local_url: format!("http://{d_addr}"),
+                enabled: true,
+                aliases: "dompetmungil".to_string(),
+            })
+            .unwrap();
+
+        // 1. Unauthenticated admin profile mutation -> 401
+        let unauth = client
+            .post(format!("{base}/api/v2/admin/bridge/profiles"))
+            .json(&serde_json::json!({ "id": "x", "display_name": "X" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // 2. Create 2 profiles (profile-a default no PIN, profile-b with Argon2 PIN)
+        let pa = client
+            .post(format!("{base}/api/v2/admin/bridge/profiles"))
+            .header("X-Admin-Token", &admin_token)
+            .json(&serde_json::json!({
+                "id": "profile-a",
+                "display_name": "Faisal",
+                "bugar_token": "bhb_bugar_a",
+                "dm_token": "bhb_dm_a",
+                "is_default": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pa.status(), reqwest::StatusCode::OK);
+
+        let pb = client
+            .post(format!("{base}/api/v2/admin/bridge/profiles"))
+            .header("X-Admin-Token", &admin_token)
+            .json(&serde_json::json!({
+                "id": "profile-b",
+                "display_name": "Istri",
+                "pin": "4321",
+                "bugar_token": "bhb_bugar_b",
+                "is_default": false
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(pb.status(), reqwest::StatusCode::OK);
+
+        // Probe profile-a -> populates account_label & default DompetMungil wallet
+        let probe_a: serde_json::Value = client
+            .post(format!("{base}/api/v2/admin/bridge/profiles/profile-a/test"))
+            .header("X-Admin-Token", &admin_token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(probe_a["bugar"]["ok"], true);
+        assert_eq!(probe_a["bugar"]["account_label"], "Faisal");
+        assert_eq!(probe_a["dompetmungil"]["ok"], true);
+        assert_eq!(probe_a["profile"]["dm_default_account_id"], "acc_cash");
+
+        // Verify PIN enforcement on profile-b
+        let locked_chat = client
+            .post(format!("{base}/api/v2/chat"))
+            .json(&serde_json::json!({ "message": "halo", "profile_id": "profile-b" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(locked_chat.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let locked_j: serde_json::Value = locked_chat.json().await.unwrap();
+        assert_eq!(locked_j["needs_profile_unlock"], true);
+
+        let wrong_pin = client
+            .post(format!("{base}/api/v2/bridge/profiles/profile-b/unlock"))
+            .json(&serde_json::json!({ "pin": "0000" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_pin.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let unlock_ok: serde_json::Value = client
+            .post(format!("{base}/api/v2/bridge/profiles/profile-b/unlock"))
+            .json(&serde_json::json!({ "pin": "4321" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(unlock_ok["ok"], true);
+        let pb_token = unlock_ok["profile_token"].as_str().unwrap().to_string();
+        assert!(!pb_token.is_empty());
+
+        // 3. Turn 1: Breakfast story with profile name -> Zero-ID masked to [USER], anti-hallucination rewrites reply, creates PENDING food + water 250ml
+        let t1: serde_json::Value = client
+            .post(format!("{base}/api/v2/chat"))
+            .json(&serde_json::json!({
+                "message": "Halo saya Faisal, pagi ini sarapan mie chili oil 1 porsi dan minum air putih",
+                "profile_id": "profile-a"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(t1["confirmed_now"], false);
+        let sent_to_ai = mst.last_ai_user_msg.lock().unwrap().clone();
+        assert!(!sent_to_ai.contains("Faisal"), "Zero-ID must mask profile name: {sent_to_ai}");
+        assert!(sent_to_ai.contains("[USER]"), "Zero-ID must replace name with [USER]: {sent_to_ai}");
+
+        let reply1 = t1["reply"].as_str().unwrap().to_ascii_lowercase();
+        assert!(!reply1.contains("catatan sudah tersimpan"), "Anti-hallucination must block false claim: {reply1}");
+        assert!(reply1.contains("belum disimpan"), "Anti-hallucination must state draft is pending: {reply1}");
+
+        let t1_drafts = t1["drafts"].as_array().unwrap();
+        assert!(t1_drafts.iter().any(|d| d["draft_type"] == "food" && d["status"] == "PENDING"));
+        assert!(t1_drafts.iter().any(|d| d["draft_type"] == "habit" && d["status"] == "PENDING"));
+        assert_eq!(mst.bugar_logs_calls.lock().unwrap().len(), 0);
+
+        // 4. Profile isolation: cannot confirm profile-a draft using profile-b
+        let food_draft_id = t1_drafts
+            .iter()
+            .find(|d| d["draft_type"] == "food")
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mismatch = client
+            .post(format!("{base}/api/v2/bridge/drafts/{food_draft_id}/confirm"))
+            .header("X-Profile-Token", &pb_token)
+            .json(&serde_json::json!({ "profile_id": "profile-b" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(mismatch.status(), reqwest::StatusCode::CONFLICT);
+
+        // 5. Turn 2: Hybrid confirmation executes real HTTP POST /api/bridge/v1/logs with X-Bridge-Token & Idempotency-Key (0 AI tokens)
+        let t2: serde_json::Value = client
+            .post(format!("{base}/api/v2/chat"))
+            .json(&serde_json::json!({
+                "message": "okey masukkan ya ke bugar yah",
+                "profile_id": "profile-a"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(t2["ai_called"], false);
+        assert_eq!(t2["tokens_used"], 0);
+        assert_eq!(t2["confirmed_now"], true);
+        let t2_drafts = t2["drafts"].as_array().unwrap();
+        assert!(t2_drafts.iter().all(|d| d["status"] == "CONFIRMED"));
+
+        let calls = mst.bugar_logs_calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 2);
+        let food_call = calls.iter().find(|(_, _, b)| b["food_logs"].as_array().map(|a| !a.is_empty()).unwrap_or(false)).unwrap();
+        assert_eq!(food_call.0, "bhb_bugar_a");
+        assert_eq!(food_call.1, food_draft_id);
+        assert_eq!(food_call.2["food_logs"][0]["meal_type"], "breakfast");
+        let habit_call = calls.iter().find(|(_, _, b)| b["daily_habit_logs"].as_array().map(|a| !a.is_empty()).unwrap_or(false)).unwrap();
+        assert_eq!(habit_call.0, "bhb_bugar_a");
+        assert_eq!(habit_call.2["daily_habit_logs"][0]["water_ml"], 250.0);
+
+        // 6. Turn 3: Confirmation phrase with NO pending drafts must NOT auto-save
+        let t3: serde_json::Value = client
+            .post(format!("{base}/api/v2/chat"))
+            .json(&serde_json::json!({
+                "message": "masukkan ke bugar",
+                "profile_id": "profile-a"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(t3["confirmed_now"], false);
+        let t3_drafts = t3["drafts"].as_array().unwrap();
+        assert_eq!(t3_drafts.len(), 1);
+        assert_eq!(t3_drafts[0]["status"], "PENDING");
+        assert_eq!(mst.bugar_logs_calls.lock().unwrap().len(), 2);
+
+        // 7. probe_router_models detects bullet char (400) & surfaces raw HTTP 401 message
+        let probe_bullet = ai_engine::probe_router_models(
+            &client,
+            &format!("http://{ai_addr}/v1"),
+            Some("sk-••••1234"),
+            2000,
+        )
+        .await;
+        assert_eq!(probe_bullet.reachable, true);
+        assert_eq!(probe_bullet.auth_ok, false);
+        assert_eq!(probe_bullet.status_code, 400);
+
+        let probe_401 = ai_engine::probe_router_models(
+            &client,
+            &format!("http://{ai_addr}/v1"),
+            Some("wrong-token"),
+            2000,
+        )
+        .await;
+        assert_eq!(probe_401.reachable, true);
+        assert_eq!(probe_401.auth_ok, false);
+        assert_eq!(probe_401.status_code, 401);
+        assert!(probe_401.message.contains("Invalid gateway key from mock 9router"), "Expected raw 401 message, got: {}", probe_401.message);
     }
 }

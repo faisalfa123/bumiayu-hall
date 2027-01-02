@@ -852,9 +852,9 @@ else
         ;;
       9router-go)
         if [ "$HOST_ARCH" = "linux-arm64" ]; then
-          install_catalog_app "9router-go" "9router-go" "luqman-v1/9router-go" 20130 "9router-go-linux-arm64" "" "SHA256SUMS.txt" "" $'HOST={BIND_HOST}\nBIND_ADDR={BIND_HOST}\nPORT={PORT}\nDATA_DIR={DATA_DIR}' || true
+          install_catalog_app "9router-go" "9router-go" "luqman-v1/9router-go" 20130 "9router-go-linux-arm64" "" "SHA256SUMS.txt" "" $'HOST={BIND_HOST}\nBIND_ADDR={BIND_HOST}\nPORT={PORT}\nDATA_DIR=/var/lib/9router' || true
         else
-          install_catalog_app "9router-go" "9router-go" "luqman-v1/9router-go" 20130 "9router-go-linux-amd64" "" "SHA256SUMS.txt" "" $'HOST={BIND_HOST}\nBIND_ADDR={BIND_HOST}\nPORT={PORT}\nDATA_DIR={DATA_DIR}' || true
+          install_catalog_app "9router-go" "9router-go" "luqman-v1/9router-go" 20130 "9router-go-linux-amd64" "" "SHA256SUMS.txt" "" $'HOST={BIND_HOST}\nBIND_ADDR={BIND_HOST}\nPORT={PORT}\nDATA_DIR=/var/lib/9router' || true
         fi
         ;;
     esac

@@ -180,6 +180,7 @@ export interface OfficeSession {
   lastFocusedAt: number;
   mixedContent: boolean;
   hintDismissed: boolean;
+  reloadNonce?: number;
 }
 
 export interface SystemInfo {
@@ -308,6 +309,8 @@ export interface PendingDraft {
   payload: Record<string, unknown>;
   status: 'PENDING' | 'CONFIRMED' | 'CANCELLED' | string;
   error_message: string;
+  profile_id?: string;
+  account_label?: string;
 }
 
 export interface RedFlagAlert {
@@ -338,6 +341,10 @@ export interface ChatApiResponse {
   tokens_used?: number;
   quota_exhausted?: boolean;
   rate_limited?: boolean;
+  confirmed_now?: boolean;
+  needs_profile_unlock?: boolean;
+  profile_id?: string;
+  message?: string;
 }
 
 export interface ChatMessage {
@@ -433,11 +440,65 @@ export interface BridgeAppConfig {
   aliases: string;
 }
 
+export interface BridgeAccountOption {
+  id: string;
+  name: string;
+  account_type?: string;
+  balance?: number | null;
+}
+
+export interface BridgeCategoryOption {
+  id: string;
+  name: string;
+  category_type: string;
+}
+
+export interface BridgeProbeResultView {
+  ok: boolean;
+  app: string;
+  status_code: number;
+  api_version: string;
+  scopes: string[];
+  account_label: string;
+  accounts: BridgeAccountOption[];
+  categories: BridgeCategoryOption[];
+  message: string;
+}
+
+export interface BridgeProfileAdminView {
+  id: string;
+  display_name: string;
+  has_pin: boolean;
+  bugar_token_set: boolean;
+  bugar_account_label: string;
+  bugar_scopes: string[];
+  dm_token_set: boolean;
+  dm_account_label: string;
+  dm_default_account_id: string;
+  dm_default_account_name: string;
+  dm_scopes: string[];
+  is_default: boolean;
+  updated_at: number;
+}
+
+export interface BridgeProfilePublicView {
+  id: string;
+  display_name: string;
+  has_pin: boolean;
+  bugar_connected: boolean;
+  bugar_account_label: string;
+  dm_connected: boolean;
+  dm_account_label: string;
+  dm_default_account_name: string;
+  is_default: boolean;
+}
+
 export interface AiAdminOverview {
   settings: AiSettingsView;
   models: AiModelView[];
   usage_summary: TokenUsageSummary | null;
   bridge_apps: BridgeAppConfig[];
+  bridge_profiles?: BridgeProfileAdminView[];
   router_health: {
     endpoint: string;
     service_active: boolean;

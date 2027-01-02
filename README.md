@@ -6,6 +6,18 @@ Bumiayu Hall tidak membundel binary aplikasi lain ke dalam dirinya. **11 aplikas
 
 Untuk panduan lengkap setup, arti status koneksi, dan troubleshooting Asisten Chat AI (`9router-go` maupun alternatif gratis), baca [docs/AI_GUIDE.md](docs/AI_GUIDE.md). Untuk detail diagram sistem, flowchart instalasi/rollback, struktur direktori, dan kontrak API, baca [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Untuk standar visual, warna, dan aksesibilitas, baca [DESIGN.md](DESIGN.md).
 
+## Pembaruan v2.2.03 (Integrasi Bridge API v1, Multi-Profil Anti Salah Akun & Anti-Halusinasi)
+
+- **Integrasi Penuh Bridge API v1 (`src/bridge.rs`, `src/db.rs`, `src/v2_api.rs`)**:
+  - Mendukung token `bhb_...` resmi dari **Bugar (`v0.1.7+`)** (`POST /api/bridge/v1/logs`, `GET /summary`, `GET /health`) dan **DompetMungil (`V04.04.001+`)** (`POST /api/bridge/v1/transactions`, `GET /accounts`, `GET /categories`, `GET /summary`, `GET /health`) dengan header `Idempotency-Key` dan penyimpanan terenkripsi `ChaCha20Poly1305` di tabel terpisah `bridge_profiles`. Mode login/PIN sekali pakai tetap tersedia sebagai cadangan bila token profil belum diatur.
+  - **Multi-Profil Anti Salah Akun**: mendukung banyak profil keluarga dengan isolasi draft (`profile_id` + `account_label`), penolakan `HTTP 409 PROFILE_MISMATCH` bila konfirmasi lintas profil, kunci PIN Argon2 opsional (`bridge_profile_sessions`), dompet default DompetMungil, dan penyensoran nama profil lewat **Zero-ID**.
+  - **Konfirmasi Hybrid Seamless & Anti-Halusinasi**: jika belum ada draft `PENDING`, chat selalu menampilkan **Kartu Verifikasi** terlebih dahulu (termasuk ekstraksi terstruktur `<bh_drafts>` untuk `food`, `workout`, `cardio`, `body_metric`, `habit` dengan default air putih `250 ml`, dan transaksi DompetMungil). Setelah Kartu Verifikasi muncul, pengguna dapat menekan **Konfirmasi & Simpan** (1 klik) atau membalas persetujuan di chat (mis. `"okey masukkan ya ke bugar yah"`). Guardrail anti-halusinasi memblokir klaim tersimpan palsu bila backend belum menerima respons HTTP `2xx`.
+  - **Konteks Baca Zero-ID**: pertanyaan terkait kalori/olahraga hari ini atau saldo/pengeluaran bulan ini mengambil ringkasan baca saja dari `/api/bridge/v1/summary` tanpa membocorkan PII.
+- **Perbaikan `9router-go` & UX Chat (`catalog.json`, `deploy/install.sh`, `src/ai_engine.rs`, `AdminAiSettings.tsx`, `ChatOverlay.tsx`, `OfficeWorkspace.tsx`)**:
+  - Menyeragamkan `DATA_DIR=/var/lib/9router` pada `catalog.json` dan `deploy/install.sh`, menampilkan detail pesan error HTTP 401/403 asli dari gateway, mendeteksi karakter sensor `•` pada API key/token Bridge, serta menambahkan tombol mata (tampil/sembunyi) pada input rahasia Admin.
+  - Menambahkan **Pemilih Profil Aktif**, modal buka PIN, renderer Markdown aman (tanpa `dangerouslySetInnerHTML`), form edit lengkap Kartu Verifikasi (makanan/kalori/makro, latihan, kardio, berat, air/tidur, serta dropdown dompet/kategori DompetMungil), badge `Estimasi AI (bisa diedit)`, serta tombol **Lihat di Bugar** / **Lihat di DompetMungil** yang memuat ulang iframe **Mode Kantor Keep-Alive**.
+  - Panduan lengkap integrasi Bridge v1 tersedia di [docs/AI_GUIDE.md](docs/AI_GUIDE.md).
+
 ## Pembaruan v2.2.02 (Bugfix Koneksi 9router, Diagnostik AI & Panduan Chat)
 
 - **Perbaikan Koneksi `9router-go` & Auto-Resolve Model (`src/ai_engine.rs`, `src/db.rs`)**:
@@ -54,7 +66,7 @@ Untuk arti setiap status (`Siap`, `Belum Terhubung`, `Batas Kuota`, `Belum Aktif
    - Riwayat percakapan hanya disimpan sementara di `sessionStorage` browser (Zero-ID).
 2. **Bridge Lintas Aplikasi (Human-in-the-Loop)**
    - Pesan aktivitas olahraga/kesehatan maupun pengeluaran otomatis diekstrak menjadi **Kartu Verifikasi** terpisah (`Bugar` dan `DompetMungil`) dengan tombol **Konfirmasi & Simpan** / **Batal**.
-   - Kredensial `Bugar` (PIN) dan `DompetMungil` (username/password) tidak disimpan di server dan diminta hanya saat konfirmasi simpan.
+   - Mendukung token Bridge API v1 terenkripsi per profil (v2.2.03) maupun fallback kredensial sekali pakai bila token belum diatur.
 3. **Engine AI `9router-go` Hybrid & Guardrail Nol Biaya (Rp0)**
    - Menghubungkan ke `9router-go` lokal (`http://127.0.0.1:20130/v1`, dikelola via `bumiayu-9router.service`) atau `9routerx` (`20128`) dengan opsi fallback ke provider gratis OpenAI-compatible.
    - **Hard Free-Only Lock** menolak model berbayar di konfigurasi, SQLite, dan sebelum request dikirim; otomatis beralih ke model gratis berikutnya saat mencapai ambang aman (`90%`), `429`, atau error billing.
@@ -101,7 +113,7 @@ Untuk arti setiap status (`Siap`, `Belum Terhubung`, `Batas Kuota`, `Belum Aktif
 Sumber versi utama tercatat pada [VERSION](VERSION) dan disinkronkan dalam format SemVer di [Cargo.toml](Cargo.toml):
 - **`A` (Major / Stable):** Rilis stabil besar atau perubahan arsitektur (contoh: `1.0.00` arsip di branch `v1-old` / `v1-stable`, serta `2.1.00` arsip pra-AI di branch `v2-old`).
 - **`B` (Beta / Feature):** Penambahan fitur dalam siklus rilis berjalan (contoh: `2.2.00`).
-- **`CC` (Canary / Bugfix):** Perbaikan bug cepat atau penyesuaian minor (contoh: `2.2.02` rilis saat ini).
+- **`CC` (Canary / Bugfix):** Perbaikan bug cepat atau penyesuaian minor (contoh: `2.2.03` versi lokal saat ini).
 
 ## Aturan Kontribusi & Dokumentasi Proyek
 
@@ -114,7 +126,7 @@ Repositori ini memberlakukan aturan wajib pada [AGENTS.md](AGENTS.md) dan [GEMIN
 
 | Branch | Versi | Keterangan |
 | --- | --- | --- |
-| `main` (default) | `v2.2.02` (terbaru) | Rilis terbaru dengan perbaikan koneksi `9router-go` (auto-resolve `free/auto`), diagnostik 4 lampu AI, panduan [docs/AI_GUIDE.md](docs/AI_GUIDE.md), Guardrail Rp0, 11 aplikasi katalog resmi, Terminal TUI `bumiayu-hall-tui`, dan animasi halus gaya iOS. |
+| `main` (default) | `v2.2.03` (terbaru) | Integrasi Bridge API v1 multi-profil (Anti Salah Akun), konfirmasi hybrid seamless, guardrail anti-halusinasi, perbaikan `DATA_DIR=/var/lib/9router`, diagnostik 4 lampu AI, panduan [docs/AI_GUIDE.md](docs/AI_GUIDE.md), Guardrail Rp0, 11 aplikasi katalog resmi, Terminal TUI `bumiayu-hall-tui`, dan animasi halus gaya iOS. |
 | `v2-old` | `v2.1.00` | Arsip v2 sebelum integrasi Asisten Chat AI (Mode Kantor Keep-Alive, Katalog 3 aplikasi, safe-area iPhone, PWA Quick Actions). |
 | `v1-old` / `v1-stable` | `v1.0.00` | Arsip v1 stabil (launcher awal sebelum standalone app manager dan Mode Kantor Keep-Alive). |
 

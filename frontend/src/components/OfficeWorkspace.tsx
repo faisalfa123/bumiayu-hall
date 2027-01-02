@@ -328,6 +328,7 @@ export function OfficeWorkspace({
             }
           >
             <iframe
+              key={`${session.slug}-${session.reloadNonce ?? 0}`}
               title={session.tile.name}
               src={session.url}
               width="100%"

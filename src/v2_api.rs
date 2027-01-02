@@ -13,11 +13,17 @@ use crate::ai_engine::{
     RATE_LIMIT_MSG,
 };
 use crate::bridge::{
-    confirm_draft_to_app, match_instant_app_launch, parse_and_store_local_drafts,
-    ConfirmDraftRequest,
+    confirm_draft_to_app, detect_chat_save_confirmation, enforce_anti_hallucination_reply,
+    extract_ai_drafts_block, fetch_bridge_meta_for_profile, fetch_bridge_read_context,
+    match_instant_app_launch, parse_and_store_local_drafts_for_profile, probe_bridge_app,
+    resolve_bridge_url, store_ai_extracted_drafts, BridgeProbeResult, ConfirmDraftRequest,
+    PendingDraftView,
 };
 use crate::config::save_config;
-use crate::db::{AiSettingsView, BridgeAppRow, UpsertModelInput};
+use crate::db::{
+    AiSettingsView, BridgeAppRow, BridgeProfileAdminView, BridgeProfilePublicView,
+    UpsertBridgeProfileInput, UpsertModelInput,
+};
 use crate::deps::{
     control_router_service_for_engine, install_batch_dependencies,
     is_router_unit_active_for_engine, scan_system_dependencies,
@@ -129,11 +135,22 @@ pub async fn chat_status_handler(State(state): State<AppState>) -> impl IntoResp
     }))
 }
 
+fn extract_profile_token(headers: &HeaderMap) -> String {
+    headers
+        .get("x-profile-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string()
+}
+
 #[derive(Deserialize)]
 pub struct ChatRequestBody {
     pub message: String,
     #[serde(default)]
     pub profile_name: Option<String>,
+    #[serde(default)]
+    pub profile_id: Option<String>,
     #[serde(default)]
     pub history: Vec<ChatTurn>,
 }
@@ -175,7 +192,8 @@ pub async fn chat_handler(
                 "redactions_count": 0,
                 "ai_called": false,
                 "tokens_used": 0,
-                "quota_exhausted": false
+                "quota_exhausted": false,
+                "confirmed_now": false
             })),
         );
     }
@@ -197,6 +215,85 @@ pub async fn chat_handler(
             })),
         );
     }
+
+    // 0. Resolve active Bridge profile & enforce optional PIN lock
+    let active_profile = if let Some(pid) = body
+        .profile_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match state.hall_db.get_bridge_profile(pid) {
+            Ok(Some(p)) => Some(p),
+            Ok(None) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({
+                        "ok": false,
+                        "error": "Profil Bridge tidak ditemukan. Pilih profil yang aktif."
+                    })),
+                );
+            }
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "ok": false, "error": e })),
+                );
+            }
+        }
+    } else {
+        state.hall_db.get_default_bridge_profile().ok().flatten()
+    };
+
+    if let Some(ref p) = active_profile {
+        if !p.pin_hash.trim().is_empty() {
+            let ptok = extract_profile_token(&headers);
+            if !state.hall_db.verify_profile_session(&p.id, &ptok) {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({
+                        "ok": false,
+                        "needs_profile_unlock": true,
+                        "profile_id": p.id,
+                        "message": "Masukkan PIN profil untuk menggunakan Bridge akun ini."
+                    })),
+                );
+            }
+        }
+    }
+
+    let active_profile_id = active_profile
+        .as_ref()
+        .map(|p| p.id.as_str())
+        .unwrap_or("");
+    let bugar_label = active_profile
+        .as_ref()
+        .map(|p| {
+            if !p.bugar_account_label.trim().is_empty() {
+                p.bugar_account_label.as_str()
+            } else {
+                p.display_name.as_str()
+            }
+        })
+        .unwrap_or("");
+    let dm_label = active_profile
+        .as_ref()
+        .map(|p| {
+            if !p.dm_account_label.trim().is_empty() {
+                p.dm_account_label.as_str()
+            } else {
+                p.display_name.as_str()
+            }
+        })
+        .unwrap_or("");
+    let dm_default_account_id = active_profile
+        .as_ref()
+        .map(|p| p.dm_default_account_id.as_str())
+        .unwrap_or("");
+    let dm_default_account_name = active_profile
+        .as_ref()
+        .map(|p| p.dm_default_account_name.as_str())
+        .unwrap_or("");
 
     // 1. Instant App Launcher (0 AI Tokens!)
     let (tiles, tile_health) = {
@@ -230,22 +327,106 @@ pub async fn chat_handler(
                 "redactions_count": 0,
                 "ai_called": false,
                 "tokens_used": 0,
-                "quota_exhausted": false
+                "quota_exhausted": false,
+                "confirmed_now": false,
+                "profile_id": active_profile_id
             })),
         );
     }
 
-    // 2. Local Red-Flag Emergency Detection & Cross-App Draft Extraction
+    // 1b. Hybrid Seamless Confirmation (only executes if PENDING drafts already exist for active profile!)
+    if let Some(target_filter) = detect_chat_save_confirmation(raw_msg) {
+        let pending_rows = state
+            .hall_db
+            .list_pending_drafts_for_profile(active_profile_id, 1800)
+            .unwrap_or_default();
+        let matching: Vec<_> = pending_rows
+            .into_iter()
+            .filter(|d| match target_filter {
+                Some(target) => d.target_app == target,
+                None => true,
+            })
+            .collect();
+        if !matching.is_empty() {
+            let mut updated_views: Vec<PendingDraftView> = Vec::new();
+            let mut ok_msgs: Vec<String> = Vec::new();
+            let mut fail_msgs: Vec<String> = Vec::new();
+            for row in matching {
+                let (_, res) = confirm_draft_to_app(
+                    &state.http_client,
+                    &state.hall_db,
+                    &row.id,
+                    ConfirmDraftRequest::default(),
+                    active_profile.as_ref(),
+                )
+                .await;
+                if res.ok {
+                    ok_msgs.push(format!("{}: {}", row.title, res.message));
+                } else {
+                    fail_msgs.push(format!("{}: {}", row.title, res.message));
+                }
+                if let Ok(Some(fresh)) = state.hall_db.get_draft(&row.id) {
+                    updated_views.push(PendingDraftView::from_row(&fresh));
+                }
+            }
+            let reply_text = if !ok_msgs.is_empty() && fail_msgs.is_empty() {
+                format!(
+                    "Berhasil dikirim ke aplikasi tujuan:\n- {}",
+                    ok_msgs.join("\n- ")
+                )
+            } else if !ok_msgs.is_empty() {
+                format!(
+                    "Sebagian tersimpan:\n- {}\nGagal disimpan:\n- {}",
+                    ok_msgs.join("\n- "),
+                    fail_msgs.join("\n- ")
+                )
+            } else {
+                format!(
+                    "Belum berhasil menyimpan catatan:\n- {}",
+                    fail_msgs.join("\n- ")
+                )
+            };
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "status_label": "Siap",
+                    "reply": reply_text,
+                    "app_card": Value::Null,
+                    "drafts": updated_views,
+                    "red_flag": Value::Null,
+                    "citations": [],
+                    "disclaimer": Value::Null,
+                    "redactions_count": 0,
+                    "ai_called": false,
+                    "tokens_used": 0,
+                    "quota_exhausted": false,
+                    "confirmed_now": !ok_msgs.is_empty(),
+                    "profile_id": active_profile_id
+                })),
+            );
+        }
+    }
+
+    // 2. Local Red-Flag Emergency Detection
     let red_flag = detect_red_flags(raw_msg);
-    let drafts = parse_and_store_local_drafts(&state.hall_db, raw_msg);
     let health_mode = red_flag.is_some() || is_health_query(raw_msg);
 
-    // 3. Zero-ID PII Masking before ANY outbound call
-    let known_names: Vec<&str> = body
-        .profile_name
-        .as_deref()
-        .map(|n| vec![n])
-        .unwrap_or_default();
+    // 3. Zero-ID PII Masking before ANY outbound call (includes active profile names!)
+    let mut known_names: Vec<&str> = Vec::new();
+    if let Some(n) = body.profile_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        known_names.push(n);
+    }
+    if let Some(ref p) = active_profile {
+        if !p.display_name.trim().is_empty() {
+            known_names.push(p.display_name.trim());
+        }
+        if !p.bugar_account_label.trim().is_empty() {
+            known_names.push(p.bugar_account_label.trim());
+        }
+        if !p.dm_account_label.trim().is_empty() {
+            known_names.push(p.dm_account_label.trim());
+        }
+    }
     let mask_res = if settings.zero_id_enabled {
         mask_pii(raw_msg, &known_names)
     } else {
@@ -271,15 +452,36 @@ pub async fn chat_handler(
         }
     }
 
+    // 4b. On-demand Zero-ID read context from connected Bridge v1 apps
+    let bridge_read_ctx = fetch_bridge_read_context(
+        &state.http_client,
+        &state.hall_db,
+        active_profile.as_ref(),
+        raw_msg,
+    )
+    .await;
+
     // 5. Build grounded system prompt (never mention internal router/model names)
     let mut sys_prompt = String::from(
         "Kamu adalah Asisten Bumiayu Hall yang ramah, ringkas, dan berbicara dalam Bahasa Indonesia. \
          Jangan pernah menyebut nama penyedia, model, atau router AI apa pun. \
-         Jangan meminta atau mengulangi data pribadi sensitif.",
+         Jangan meminta atau mengulangi data pribadi sensitif. \
+         ATURAN WAJIB ANTI-HALUSINASI: DILARANG mengklaim 'sudah tersimpan', 'sudah saya masukkan', 'sudah tercatat', atau 'berhasil disimpan' \
+         karena penyimpanan ke Bugar atau DompetMungil HANYA dilakukan backend setelah pengguna menekan tombol Konfirmasi & Simpan atau membalas persetujuan atas Kartu Verifikasi. \
+         Jika pengguna menceritakan makanan, minuman, olahraga, kardio, berat badan, tidur, atau pengeluaran/pemasukan (termasuk jika pengguna berkata 'masukkan ke bugar/dompetmungil' merujuk riwayat chat namun belum ada Kartu Verifikasi), \
+         sertakan blok JSON di akhir jawaban tepat dalam tag <bh_drafts>[...]</bh_drafts> tanpa teks tambahan setelah tag penutup. \
+         Skema objek di dalam array: \
+         - Bugar food: {\"target_app\":\"bugar\",\"draft_type\":\"food\",\"food_name\":\"...\",\"meal_type\":\"breakfast|lunch|dinner|snack\",\"serving_count\":1,\"serving_unit\":\"porsi\",\"calories\":450,\"protein_g\":15,\"carbs_g\":55,\"fat_g\":18,\"estimated_by_ai\":true} (perkirakan kalori dan makro wajar porsi Indonesia bila tidak disebut). \
+         - Bugar workout: {\"target_app\":\"bugar\",\"draft_type\":\"workout\",\"routine_name\":\"...\",\"duration_minutes\":45,\"notes\":\"...\"}. \
+         - Bugar cardio: {\"target_app\":\"bugar\",\"draft_type\":\"cardio\",\"activity\":\"Lari\",\"distance_km\":5,\"duration_minutes\":30,\"notes\":\"...\"}. \
+         - Bugar body_metric: {\"target_app\":\"bugar\",\"draft_type\":\"body_metric\",\"weight_kg\":68.5}. \
+         - Bugar habit: {\"target_app\":\"bugar\",\"draft_type\":\"habit\",\"water_ml\":250,\"sleep_hours\":7.5} (bila disebut 'air putih' tanpa volume, isi water_ml: 250). \
+         - DompetMungil: {\"target_app\":\"dompetmungil\",\"draft_type\":\"expense|income|transfer\",\"amount\":18000,\"note\":\"...\",\"account_id\":\"...\",\"category_id\":\"...\"} (cocokkan account_id/category_id dari konteks bila tersedia). \
+         Di teks biasa di luar tag <bh_drafts>, beri tahu secara singkat bahwa Kartu Verifikasi sudah disiapkan untuk dicek dan dikonfirmasi pengguna.",
     );
     if health_mode {
         sys_prompt.push_str(
-            " Berikan edukasi kesehatan umum yang aman, bukan diagnosis atau resep obat. \
+            "\nBerikan edukasi kesehatan umum yang aman, bukan diagnosis atau resep obat. \
               Sarankan pemeriksaan tenaga kesehatan profesional bila keluhan berlanjut.",
         );
         if !citations.is_empty() {
@@ -289,11 +491,9 @@ pub async fn chat_handler(
             }
         }
     }
-    if !drafts.is_empty() {
-        sys_prompt.push_str(
-            " Catatan aktivitas/transaksi pengguna sudah disiapkan sebagai Kartu Verifikasi terpisah di layar. \
-              Cukup konfirmasi dengan singkat bahwa pengguna perlu menekan Konfirmasi & Simpan untuk menyimpannya.",
-        );
+    if let Some(ref bctx) = bridge_read_ctx {
+        sys_prompt.push_str("\nKonteks akun aktif (Zero-ID, baca saja):\n");
+        sys_prompt.push_str(bctx);
     }
 
     // Mask history turns too when zero-id enabled
@@ -325,33 +525,67 @@ pub async fn chat_handler(
     )
     .await;
 
-    let (reply_text, quota_exhausted) = match ai_out {
-        AiCallOutcome::Success { reply, .. } => (reply, false),
+    let (reply_text, drafts, quota_exhausted) = match ai_out {
+        AiCallOutcome::Success { reply, .. } => {
+            let (clean_reply, ai_items) = extract_ai_drafts_block(&reply);
+            let mut created = store_ai_extracted_drafts(
+                &state.hall_db,
+                &ai_items,
+                active_profile_id,
+                bugar_label,
+                dm_label,
+                dm_default_account_id,
+                dm_default_account_name,
+            );
+            let local_drafts = parse_and_store_local_drafts_for_profile(
+                &state.hall_db,
+                raw_msg,
+                active_profile_id,
+                bugar_label,
+                dm_label,
+                dm_default_account_id,
+                dm_default_account_name,
+            );
+            for ld in local_drafts {
+                let dup = created
+                    .iter()
+                    .any(|d| d.target_app == ld.target_app && d.draft_type == ld.draft_type);
+                if dup {
+                    let _ = state.hall_db.delete_draft(&ld.id);
+                } else {
+                    created.push(ld);
+                }
+            }
+            let guarded_reply = enforce_anti_hallucination_reply(&clean_reply, created.len(), false);
+            (guarded_reply, created, false)
+        }
         AiCallOutcome::Exhausted {
             friendly_message, ..
         } => {
-            if let Some(ref rf) = red_flag {
-                (
-                    format!("{} {}", rf.title, rf.guidance),
-                    true,
-                )
-            } else if !drafts.is_empty() {
-                (
-                    "Saya sudah menyiapkan Kartu Verifikasi terpisah dari pesan Anda. Periksa detailnya lalu tekan Konfirmasi & Simpan untuk mengirim ke aplikasi lokal.".to_string(),
-                    true,
-                )
+            let local_drafts = parse_and_store_local_drafts_for_profile(
+                &state.hall_db,
+                raw_msg,
+                active_profile_id,
+                bugar_label,
+                dm_label,
+                dm_default_account_id,
+                dm_default_account_name,
+            );
+            let msg = if let Some(ref rf) = red_flag {
+                format!("{} {}", rf.title, rf.guidance)
+            } else if !local_drafts.is_empty() {
+                "Saya sudah menyiapkan Kartu Verifikasi terpisah dari pesan Anda. Periksa detailnya lalu tekan Konfirmasi & Simpan atau balas \"ya simpan\" untuk mengirim ke aplikasi lokal.".to_string()
             } else if !citations.is_empty() {
                 let first = &citations[0];
-                (
-                    format!(
-                        "Berdasarkan referensi lokal terverifikasi ({}): {}",
-                        first.domain, first.snippet
-                    ),
-                    true,
+                format!(
+                    "Berdasarkan referensi lokal terverifikasi ({}): {}",
+                    first.domain, first.snippet
                 )
             } else {
-                (friendly_message, true)
-            }
+                friendly_message
+            };
+            let guarded = enforce_anti_hallucination_reply(&msg, local_drafts.len(), false);
+            (guarded, local_drafts, true)
         }
     };
 
@@ -368,7 +602,9 @@ pub async fn chat_handler(
             "disclaimer": if health_mode { Value::String(MEDICAL_DISCLAIMER.to_string()) } else { Value::Null },
             "redactions_count": mask_res.redactions_count,
             "ai_called": true,
-            "quota_exhausted": quota_exhausted
+            "quota_exhausted": quota_exhausted,
+            "confirmed_now": false,
+            "profile_id": active_profile_id
         })),
     )
 }
@@ -450,13 +686,93 @@ pub async fn ensure_app_running_handler(
 
 pub async fn confirm_draft_handler(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(req): Json<ConfirmDraftRequest>,
 ) -> impl IntoResponse {
+    let draft = match state.hall_db.get_draft(&id) {
+        Ok(Some(d)) => d,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({
+                    "ok": false,
+                    "status": "NOT_FOUND",
+                    "message": "Draft verifikasi tidak ditemukan."
+                })),
+            );
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "ok": false,
+                    "status": "ERROR",
+                    "message": e
+                })),
+            );
+        }
+    };
+
+    if !draft.profile_id.trim().is_empty() {
+        if let Some(req_pid) = req
+            .profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !req_pid.eq_ignore_ascii_case(draft.profile_id.trim()) {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "ok": false,
+                        "status": "PROFILE_MISMATCH",
+                        "message": "Draft ini milik profil akun berbeda. Beralih ke profil yang sesuai sebelum menyimpan."
+                    })),
+                );
+            }
+        }
+    }
+
+    let profile = if !draft.profile_id.trim().is_empty() {
+        state
+            .hall_db
+            .get_bridge_profile(draft.profile_id.trim())
+            .ok()
+            .flatten()
+    } else if let Some(req_pid) = req
+        .profile_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        state.hall_db.get_bridge_profile(req_pid).ok().flatten()
+    } else {
+        state.hall_db.get_default_bridge_profile().ok().flatten()
+    };
+
+    if let Some(ref p) = profile {
+        if !p.pin_hash.trim().is_empty() {
+            let ptok = extract_profile_token(&headers);
+            if !state.hall_db.verify_profile_session(&p.id, &ptok) {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(json!({
+                        "ok": false,
+                        "status": "LOCKED",
+                        "needs_profile_unlock": true,
+                        "profile_id": p.id,
+                        "message": "Masukkan PIN profil untuk mengonfirmasi draft ini."
+                    })),
+                );
+            }
+        }
+    }
+
     let (status_code, resp) =
-        confirm_draft_to_app(&state.http_client, &state.hall_db, &id, req).await;
+        confirm_draft_to_app(&state.http_client, &state.hall_db, &id, req, profile.as_ref()).await;
     let code = StatusCode::from_u16(status_code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (code, Json(resp))
+    (code, Json(json!(resp)))
 }
 
 pub async fn cancel_draft_handler(
@@ -490,6 +806,135 @@ pub async fn cancel_draft_handler(
     }
 }
 
+pub async fn bridge_profiles_public_handler(State(state): State<AppState>) -> impl IntoResponse {
+    let profiles: Vec<BridgeProfilePublicView> = state
+        .hall_db
+        .list_bridge_profiles()
+        .unwrap_or_default()
+        .iter()
+        .map(BridgeProfilePublicView::from)
+        .collect();
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "profiles": profiles
+        })),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct UnlockProfileBody {
+    pub pin: String,
+}
+
+pub async fn bridge_profile_unlock_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<UnlockProfileBody>,
+) -> impl IntoResponse {
+    let profile = match state.hall_db.get_bridge_profile(&id) {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Profil Bridge tidak ditemukan." })),
+            );
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": e })),
+            );
+        }
+    };
+
+    if profile.pin_hash.trim().is_empty() {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "profile_token": "",
+                "profile": BridgeProfilePublicView::from(&profile),
+                "message": "Profil ini tidak menggunakan PIN."
+            })),
+        );
+    }
+
+    if !crate::auth::verify_password(body.pin.trim(), &profile.pin_hash) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "message": "PIN profil salah." })),
+        );
+    }
+
+    match state.hall_db.create_profile_session(&profile.id) {
+        Ok(tok) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "profile_token": tok,
+                "profile": BridgeProfilePublicView::from(&profile)
+            })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "message": e })),
+        ),
+    }
+}
+
+pub async fn bridge_profile_meta_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    let profile = match state.hall_db.get_bridge_profile(&id) {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "message": "Profil Bridge tidak ditemukan." })),
+            );
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "message": e })),
+            );
+        }
+    };
+
+    if !profile.pin_hash.trim().is_empty() {
+        let ptok = extract_profile_token(&headers);
+        if !state.hall_db.verify_profile_session(&profile.id, &ptok) {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "ok": false,
+                    "needs_profile_unlock": true,
+                    "profile_id": profile.id,
+                    "message": "Masukkan PIN profil untuk memuat daftar dompet dan kategori."
+                })),
+            );
+        }
+    }
+
+    let (accounts, categories) =
+        fetch_bridge_meta_for_profile(&state.http_client, &state.hall_db, &profile).await;
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "profile_id": profile.id,
+            "default_account_id": profile.dm_default_account_id,
+            "default_account_name": profile.dm_default_account_name,
+            "accounts": accounts,
+            "categories": categories
+        })),
+    )
+}
+
 // ============================================================
 // ADMIN-ONLY ENDPOINTS (ALL locked behind X-Admin-Token!)
 // ============================================================
@@ -520,6 +965,13 @@ pub async fn admin_ai_overview_handler(
     let models = state.hall_db.list_models_with_usage().unwrap_or_default();
     let usage = state.hall_db.get_token_usage_summary().ok();
     let bridge_apps = state.hall_db.list_bridge_apps().unwrap_or_default();
+    let bridge_profiles: Vec<BridgeProfileAdminView> = state
+        .hall_db
+        .list_bridge_profiles()
+        .unwrap_or_default()
+        .iter()
+        .map(BridgeProfileAdminView::from)
+        .collect();
     let key_opt = state
         .hall_db
         .decrypt_secret(&settings.router_api_key_enc)
@@ -538,6 +990,7 @@ pub async fn admin_ai_overview_handler(
             "models": models,
             "usage_summary": usage,
             "bridge_apps": bridge_apps,
+            "bridge_profiles": bridge_profiles,
             "router_health": {
                 "endpoint": probe.endpoint,
                 "service_active": router_active,
@@ -936,6 +1389,208 @@ pub async fn admin_update_bridge_app_handler(
         ),
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
     }
+}
+
+fn list_bridge_profile_admin_views(state: &AppState) -> Vec<BridgeProfileAdminView> {
+    state
+        .hall_db
+        .list_bridge_profiles()
+        .unwrap_or_default()
+        .iter()
+        .map(BridgeProfileAdminView::from)
+        .collect()
+}
+
+pub async fn admin_upsert_bridge_profile_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<UpsertBridgeProfileInput>,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return unauthorized_json();
+    }
+    match state.hall_db.upsert_bridge_profile(&body) {
+        Ok(row) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "profile": BridgeProfileAdminView::from(&row),
+                "profiles": list_bridge_profile_admin_views(&state)
+            })),
+        ),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
+    }
+}
+
+pub async fn admin_update_bridge_profile_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(mut body): Json<UpsertBridgeProfileInput>,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return unauthorized_json();
+    }
+    body.id = id;
+    match state.hall_db.upsert_bridge_profile(&body) {
+        Ok(row) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "profile": BridgeProfileAdminView::from(&row),
+                "profiles": list_bridge_profile_admin_views(&state)
+            })),
+        ),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
+    }
+}
+
+pub async fn admin_delete_bridge_profile_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return unauthorized_json();
+    }
+    match state.hall_db.delete_bridge_profile(&id) {
+        Ok(_) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "profiles": list_bridge_profile_admin_views(&state)
+            })),
+        ),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))),
+    }
+}
+
+pub async fn admin_test_bridge_profile_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
+    if !is_valid_admin(&state, &headers, None).await {
+        return unauthorized_json();
+    }
+    let profile = match state.hall_db.get_bridge_profile(&id) {
+        Ok(Some(p)) => p,
+        Ok(None) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "ok": false, "error": "Profil Bridge tidak ditemukan." })),
+            );
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e })),
+            );
+        }
+    };
+
+    let bugar_tok = state
+        .hall_db
+        .decrypt_secret(&profile.bugar_token_enc)
+        .ok()
+        .unwrap_or_default();
+    let bugar_res: BridgeProbeResult = if bugar_tok.trim().is_empty() {
+        BridgeProbeResult {
+            ok: false,
+            app: "bugar".to_string(),
+            status_code: 0,
+            api_version: String::new(),
+            scopes: Vec::new(),
+            account_label: profile.bugar_account_label.clone(),
+            accounts: Vec::new(),
+            categories: Vec::new(),
+            message: "Token Bridge Bugar belum diatur.".to_string(),
+        }
+    } else {
+        let base = resolve_bridge_url(&state.hall_db, "bugar", "http://127.0.0.1:8080");
+        let res = probe_bridge_app(&state.http_client, &base, "bugar", &bugar_tok).await;
+        if res.ok {
+            let label = if !res.account_label.trim().is_empty() {
+                res.account_label.as_str()
+            } else {
+                profile.bugar_account_label.as_str()
+            };
+            let _ = state.hall_db.update_bridge_profile_probe(
+                &profile.id,
+                "bugar",
+                label,
+                &res.scopes,
+                None,
+                None,
+            );
+        }
+        res
+    };
+
+    let dm_tok = state
+        .hall_db
+        .decrypt_secret(&profile.dm_token_enc)
+        .ok()
+        .unwrap_or_default();
+    let dm_res: BridgeProbeResult = if dm_tok.trim().is_empty() {
+        BridgeProbeResult {
+            ok: false,
+            app: "dompetmungil".to_string(),
+            status_code: 0,
+            api_version: String::new(),
+            scopes: Vec::new(),
+            account_label: profile.dm_account_label.clone(),
+            accounts: Vec::new(),
+            categories: Vec::new(),
+            message: "Token Bridge DompetMungil belum diatur.".to_string(),
+        }
+    } else {
+        let base = resolve_bridge_url(&state.hall_db, "dompetmungil", "http://127.0.0.1:1100");
+        let res = probe_bridge_app(&state.http_client, &base, "dompetmungil", &dm_tok).await;
+        if res.ok {
+            let label = if !res.account_label.trim().is_empty() {
+                res.account_label.as_str()
+            } else {
+                profile.dm_account_label.as_str()
+            };
+            let (def_id, def_name) = if profile.dm_default_account_id.trim().is_empty() {
+                if let Some(first) = res.accounts.first() {
+                    (Some(first.id.as_str()), Some(first.name.as_str()))
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
+            let _ = state.hall_db.update_bridge_profile_probe(
+                &profile.id,
+                "dompetmungil",
+                label,
+                &res.scopes,
+                def_id,
+                def_name,
+            );
+        }
+        res
+    };
+
+    let updated = state
+        .hall_db
+        .get_bridge_profile(&profile.id)
+        .ok()
+        .flatten()
+        .unwrap_or(profile);
+
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "bugar": bugar_res,
+            "dompetmungil": dm_res,
+            "profile": BridgeProfileAdminView::from(&updated),
+            "profiles": list_bridge_profile_admin_views(&state)
+        })),
+    )
 }
 
 #[derive(Deserialize)]

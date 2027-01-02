@@ -1,5 +1,28 @@
 # Changelog
 
+## [2.2.03] - 2027-01-02
+### Fixed & Added
+- **Integrasi Bridge API v1 & Multi-Profil Anti Salah Akun (`src/db.rs`, `src/bridge.rs`, `src/v2_api.rs`, `src/main.rs`)**:
+  - Menambahkan tabel SQLite terpisah `bridge_profiles` dan `bridge_profile_sessions` (tanpa menambah kolom kredensial pada `bridge_apps`) serta migrasi idempoten `profile_id` dan `account_label` pada `pending_drafts`.
+  - Token Bridge API v1 (`bhb_...`) Bugar (`v0.1.7+`) dan DompetMungil (`V04.04.001+`) disimpan terenkripsi dengan `ChaCha20Poly1305` dan dikirim via header `X-Bridge-Token` serta `Idempotency-Key: <draft.id>` ke `POST /api/bridge/v1/logs` dan `POST /api/bridge/v1/transactions` (dengan fallback otomatis ke mode legacy PIN/login bila token belum diatur).
+  - Menambahkan kunci PIN Argon2 opsional per profil, sesi unlock 30 hari, penolakan `HTTP 409 PROFILE_MISMATCH` untuk draft lintas profil, dan penyensoran nama profil/label akun ke `[USER]` pada sensor Zero-ID.
+  - Menambahkan endpoint publik `GET /api/v2/bridge/profiles`, `POST /api/v2/bridge/profiles/:id/unlock`, `GET /api/v2/bridge/profiles/:id/meta`, serta endpoint admin (wajib `X-Admin-Token`) `POST /api/v2/admin/bridge/profiles`, `PUT /api/v2/admin/bridge/profiles/:id`, `DELETE /api/v2/admin/bridge/profiles/:id`, `POST /api/v2/admin/bridge/profiles/:id/test`, dan daftar `bridge_profiles` pada `GET /api/v2/admin/ai/overview`.
+  - Menambahkan `delete_draft` pada `src/db.rs` untuk membersihkan draft regex duplikat bila AI sudah menghasilkan draft `<bh_drafts>` bertipe sama.
+- **Konfirmasi Hybrid Seamless, Konteks Baca Zero-ID & Anti-Halusinasi (`src/bridge.rs`, `src/v2_api.rs`)**:
+  - Menambahkan `extract_ai_drafts_block`, `store_ai_extracted_drafts`, `detect_chat_save_confirmation`, `enforce_anti_hallucination_reply`, `probe_bridge_app`, `fetch_bridge_meta_for_profile`, dan `fetch_bridge_read_context` (baca saja `/api/bridge/v1/summary`, `/accounts`, dan `/categories` tanpa PII).
+  - Jika belum ada draft `PENDING` untuk profil aktif, chat selalu menyiapkan Kartu Verifikasi `PENDING` terlebih dahulu (mencakup `food` dengan estimasi kalori/makro AI, `workout`, `cardio`, `body_metric`, `habit` dengan default air putih `250 ml` dan konversi `sleep_hours` ke `sleep_minutes`, serta transaksi DompetMungil).
+  - Jika draft `PENDING` sudah ada, pengguna dapat menekan **Konfirmasi & Simpan** (1 klik) atau membalas persetujuan di chat (mis. `"okey masukkan ya ke bugar yah"`) untuk mengeksekusi panggilan HTTP Bridge nyata (0 token AI) dan menolak klaim palsu tersimpan sebelum respons HTTP `2xx`.
+  - Memperbarui `match_instant_app_launch` agar kata log (`masukkan`, `masukin`, `simpan`, `sarapan`, `gym`, `workout`) tidak salah memicu pintasan peluncur aplikasi.
+- **Perbaikan `9router-go` (`catalog.json`, `deploy/install.sh`, `src/ai_engine.rs`)**:
+  - Menyeragamkan `DATA_DIR=/var/lib/9router` di `catalog.json` dan `deploy/install.sh` untuk mencegah konflik dua file SQLite (`/var/lib/9router` vs `/var/lib/9router-go`).
+  - Memperbarui `probe_router_models` agar mendeteksi karakter sensor `•` (HTTP `400`) dan menyertakan ringkasan isi error HTTP `401`/`403` asli dari gateway.
+- **Antarmuka Multi-Profil, Markdown Aman & Auto-Reload Iframe (`frontend/src/types.ts`, `AdminAiSettings.tsx`, `ChatOverlay.tsx`, `OfficeWorkspace.tsx`, `App.tsx`)**:
+  - Menambahkan tombol mata (tampil/sembunyi) dan peringatan karakter sensor `•` pada `API Key Gateway`, serta kartu **Profil Bridge Multi-Akun (Anti Salah Akun)** lengkap dengan **Uji Bridge**, dropdown dompet default DompetMungil, PIN opsional, dan konfirmasi hapus di sub-tab **Bridge & AI**.
+  - Menambahkan komponen `MarkdownText` aman (tanpa `dangerouslySetInnerHTML`), pemilih profil aktif & modal buka PIN di header **ChatOverlay**, pengiriman `profile_id` + `X-Profile-Token`, sinkronisasi status `CONFIRMED` ke kartu sebelumnya, form edit lengkap seluruh tipe draft + dropdown dompet/kategori, badge akun dan `Estimasi AI (bisa diedit)`, serta tombol **Lihat di Bugar** / **Lihat di DompetMungil** yang memuat ulang iframe `OfficeWorkspace` lewat `reloadNonce`.
+- **Versi & Dokumentasi (`VERSION`, `Cargo.toml`, `docs/AI_GUIDE.md`, `README.md`, `docs/ARCHITECTURE.md`)**:
+  - Menaikkan versi dari `2.2.02` ke `2.2.03` (`Cargo.toml` `2.2.3`) dan memperbarui panduan Bridge API v1 multi-profil, arsitektur, serta catatan troubleshooting `9router-go`.
+  - Kompatibilitas: tetap backward-compatible penuh; endpoint, tabel lama, `config.yaml`, `secrets.json`, dan mode login/PIN cadangan tetap dipertahankan.
+
 ## [2.2.02] - 2027-01-01
 ### Fixed & Added
 - **Perbaikan Koneksi `9router-go` & Auto-Resolve Model (`src/ai_engine.rs`, `src/db.rs`)**:
